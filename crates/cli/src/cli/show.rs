@@ -146,12 +146,12 @@ async fn get_ports(state: State<'_>, workspace: Option<String>) -> eyre::Result<
 
 impl ShowWorkspace {
     async fn run(self, state: State<'_>, workspace: Option<String>) -> eyre::Result<()> {
-        match state.resolve_workspace(workspace).await {
-            Ok(workspace) => {
+        match state.try_resolve_workspace(workspace).await {
+            Ok(Some(workspace)) => {
                 println!("{}", workspace.name);
                 Ok(())
             }
-            Err(_) => std::process::exit(1),
+            _ => std::process::exit(1),
         }
     }
 }

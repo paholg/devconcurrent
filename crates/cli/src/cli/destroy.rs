@@ -37,7 +37,7 @@ impl Destroy {
         let config = Config::load()?;
         let state = State::new(project, &config).await?;
         let workspace = state
-            .resolve_workspace(either_workspace(self.workspace_name, workspace)?)
+            .resolve_workspace_strict(either_workspace(self.workspace_name, workspace)?)
             .await?;
 
         let devcontainer = match state.devcontainer_for(&workspace.path) {

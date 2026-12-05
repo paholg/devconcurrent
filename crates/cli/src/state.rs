@@ -179,9 +179,22 @@ impl<'a> State<'a> {
         self.project_working_dir().join(workspace_name)
     }
 
-    /// Find the workspace, erroring if no name is given and the current
-    /// working directory isn't inside a worktree.
+    /// Find the workspace, falling back to the project's root workspace when no
+    /// name is given and the current working directory isn't inside a worktree.
     pub(crate) async fn resolve_workspace(
+        &self,
+        name: Option<String>,
+    ) -> eyre::Result<Workspace<'_>> {
+        match self.try_resolve_workspace(name).await? {
+            Some(workspace) => Ok(workspace),
+            None => self.root_workspace(),
+        }
+    }
+
+    /// Find the workspace, erroring rather than falling back to the root when
+    /// no name is given and the current working directory isn't inside a
+    /// worktree. For commands where guessing the root would be dangerous.
+    pub(crate) async fn resolve_workspace_strict(
         &self,
         name: Option<String>,
     ) -> eyre::Result<Workspace<'_>> {
@@ -190,6 +203,22 @@ impl<'a> State<'a> {
                 "no workspace specified and not inside a worktree of project '{}'",
                 self.project_name
             )
+        })
+    }
+
+    fn root_workspace(&self) -> eyre::Result<Workspace<'_>> {
+        let path = self.project.path.clone();
+        let name = path
+            .file_name()
+            .ok_or_eyre("project path has no basename")?
+            .to_string_lossy()
+            .to_string();
+
+        Ok(Workspace {
+            state: self,
+            name,
+            path,
+            is_root: true,
         })
     }
 

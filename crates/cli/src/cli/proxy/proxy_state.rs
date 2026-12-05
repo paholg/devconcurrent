@@ -34,7 +34,7 @@ impl ProxyState {
         let config = Config::load()?;
         let state = State::new(project, &config).await?;
         let project = state.project_name.clone();
-        let workspace = state.resolve_workspace(workspace).await.ok();
+        let workspace = state.try_resolve_workspace(workspace).await.ok().flatten();
         Self::from_workspace(&config, project, workspace.as_ref()).await
     }
 
