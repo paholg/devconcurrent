@@ -790,7 +790,7 @@
           "default": null
         },
         "mountGit": {
-          "description": "Whether to mount the project's git directory into each workspace's devcontainer.\n\nGit worktrees have a simple `.git` file that points to the actual `.git` directory. If that\ndirectory isn't available, then no git commands will work. By mounting it at its original\npath in the devcontainer, `git` should just work, both inside and out of the container.",
+          "description": "Whether to mount the project's git directory into each workspace's devcontainer.\n\nGit worktrees have a simple `.git` file that points to the actual `.git` directory. If that\ndirectory isn't available, then no git commands will work. By mounting it at its original\npath in the devcontainer, `git` should just work, both inside and out of the container.\n\nIn a jj project, the project's `.jj` directory is mounted the same way.",
           "type": [
             "boolean",
             "null"

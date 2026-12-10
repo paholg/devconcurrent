@@ -26,6 +26,8 @@ Git worktrees have a simple `.git` file that points to the actual `.git` directo
 directory isn't available, then no git commands will work. By mounting it at its original
 path in the devcontainer, `git` should just work, both inside and out of the container.
 
+In a jj project, the project's `.jj` directory is mounted the same way.
+
 **Type**: `boolean`
 
 **Default**: `true`
