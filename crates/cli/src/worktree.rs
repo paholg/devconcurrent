@@ -6,7 +6,7 @@ use shared::Template;
 use tokio::process::Command;
 
 use crate::helpers::validate_name;
-use crate::run::run_cmd;
+use crate::run::{run_cmd, run_command};
 use crate::workspace::Workspace;
 
 /// What a new worktree checks out
@@ -50,6 +50,30 @@ fn add_args<'a>(
     Ok(args)
 }
 
+/// Whether the project is a jj (Jujutsu) repository.
+///
+/// Only repositories colocated with Git are supported: there, jj makes each
+/// workspace a Git worktree as well, so everything but creating and removing
+/// one goes through Git as usual.
+pub(crate) fn uses_jj(root_path: &Path) -> bool {
+    root_path.join(".jj").is_dir()
+}
+
+/// The `jj workspace add` command for a new workspace.
+///
+/// `from` is the revision the new working-copy commit goes on top of; jj picks
+/// if `None`. jj has no checked-out branch, so there is nothing to name.
+fn jj_add_args<'a>(name: &'a str, path: &'a str, from: Option<&'a str>) -> Vec<&'a str> {
+    // `--colocate` so that this fails, rather than making a workspace Git
+    // can't see, if the repository isn't colocated.
+    let mut args = vec!["jj", "workspace", "add", "--colocate", "--name", name];
+    if let Some(from) = from {
+        args.extend(["--revision", from]);
+    }
+    args.push(path);
+    args
+}
+
 /// The branch a new workspace checks out.
 pub(crate) fn resolve_branch(
     explicit_branch: Option<&str>,
@@ -89,6 +113,11 @@ pub(crate) async fn create(
         if wt_common != repo_common {
             eyre::bail!("existing repository at {worktree_path_str}");
         }
+    } else if uses_jj(root_path) {
+        let args = jj_add_args(&workspace.name, &worktree_path_str, from);
+
+        workspace.state.ensure_project_working_dir()?;
+        run_cmd(&args, Some(root_path), "jj workspace add").await?;
     } else {
         let branch_exists = match checkout {
             Checkout::Detach => false,
@@ -132,6 +161,46 @@ async fn lock(workspace: &Workspace<'_>) -> eyre::Result<()> {
     }
 
     Ok(())
+}
+
+/// Remove the workspace's worktree, and its jj workspace if it has one.
+pub(crate) async fn remove(workspace: &Workspace<'_>, force: bool) -> eyre::Result<()> {
+    let root_path = &workspace.state.project.path;
+
+    // Swallow errors; we don't care if it was not locked.
+    let _ = Command::new("git")
+        .args(["worktree", "unlock"])
+        .arg(&workspace.path)
+        .current_dir(root_path)
+        .output()
+        .await;
+
+    // A worktree from before the project used jj is not a jj workspace.
+    if uses_jj(&workspace.path) {
+        // Run from the workspace: jj then snapshots it first, so its changes
+        // stay in the repository, and forgets it whatever it is named. That
+        // also removes the Git worktree, but leaves the directory behind.
+        let mut forget_cmd = Command::new("jj");
+        forget_cmd.args(["workspace", "forget"]);
+        forget_cmd.current_dir(&workspace.path);
+
+        run_command(forget_cmd, "jj workspace forget").await?;
+
+        return tokio::fs::remove_dir_all(&workspace.path)
+            .await
+            .wrap_err_with(|| format!("removing {}", workspace.path.display()));
+    }
+
+    let mut worktree_cmd = Command::new("git");
+    worktree_cmd.args(["worktree", "remove"]);
+
+    if force {
+        worktree_cmd.arg("--force");
+    }
+    worktree_cmd.arg(&workspace.path);
+    worktree_cmd.current_dir(root_path);
+
+    run_command(worktree_cmd, "git worktree remove").await
 }
 
 async fn worktree_list(repo_path: &Path) -> eyre::Result<Output> {
@@ -232,6 +301,36 @@ mod tests {
     #[test]
     fn add_args_reject_from_for_an_existing_branch() {
         assert!(add_args(Checkout::Branch("foo"), true, Some("main")).is_err());
+    }
+
+    #[test]
+    fn jj_add_args_name_the_workspace() {
+        assert_eq!(
+            jj_add_args("foo", "/ws/foo", None),
+            [
+                "jj",
+                "workspace",
+                "add",
+                "--colocate",
+                "--name",
+                "foo",
+                "/ws/foo"
+            ]
+        );
+        assert_eq!(
+            jj_add_args("foo", "/ws/foo", Some("main")),
+            [
+                "jj",
+                "workspace",
+                "add",
+                "--colocate",
+                "--name",
+                "foo",
+                "--revision",
+                "main",
+                "/ws/foo"
+            ]
+        );
     }
 
     #[test]

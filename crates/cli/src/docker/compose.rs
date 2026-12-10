@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::run::run_command;
-use crate::{state::DevcontainerState, workspace::Workspace};
+use crate::{state::DevcontainerState, workspace::Workspace, worktree};
 
 fn override_path(workspace: &Workspace) -> PathBuf {
     workspace
@@ -507,6 +507,11 @@ fn write_compose_override(
         // Git worktrees store a tiny `.git` file pointing to the real `.git` dir at the project
         // root; mount the real dir at its original path so `git` works inside the container.
         volumes.push(bind(&workspace.state.project.path.join(".git")));
+
+        // A jj workspace likewise points at the real `.jj` dir at the project root.
+        if worktree::uses_jj(&workspace.state.project.path) {
+            volumes.push(bind(&workspace.state.project.path.join(".jj")));
+        }
 
         // We also need to mount the workspace at the git-aware path so that certain git commands
         // can find it (such as `git --git-dir=...`).

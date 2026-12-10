@@ -61,6 +61,11 @@ With this, `dc up foo` creates worktree `foo` on branch `plg/foo`, or
 `my-app/foo` in `my-app`. Templates get `project` and `workspace`; see the
 [config.toml reference](../reference/config-toml.md).
 
+In a [jj](https://jj-vcs.dev) project, one with a `.jj` directory at its root,
+`dc up NAME` runs `jj workspace add` instead. The repository must be colocated
+with Git, and jj must be 0.46 or newer. jj has no checked-out branch, so the
+branch options don't apply; `--from` takes a jj revision.
+
 ### `dc go NAME`
 
 Go to a workspace. Because devconcurrent's completions are so nice, I alias this

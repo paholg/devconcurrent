@@ -15,6 +15,7 @@ use crate::hooks::{self, Hook};
 use crate::run::{self, Runnable, Runner, run_command};
 use crate::state::DevcontainerState;
 use crate::workspace::Workspace;
+use crate::worktree;
 
 /// Fully destroy the workspace; equivalent to `docker compose down -v --rmi local --remove-orphans && git worktree remove`
 #[derive(Debug, Args)]
@@ -169,24 +170,7 @@ impl Runnable for Cleanup<'_> {
         }
 
         if !self.workspace.is_root {
-            // Swallow errors; we don't care if it was not locked.
-            let _ = tokio::process::Command::new("git")
-                .args(["worktree", "unlock"])
-                .arg(&self.workspace.path)
-                .current_dir(&self.workspace.state.project.path)
-                .output()
-                .await;
-
-            let mut worktree_cmd = tokio::process::Command::new("git");
-            worktree_cmd.args(["worktree", "remove"]);
-
-            if self.force {
-                worktree_cmd.arg("--force");
-            }
-            worktree_cmd.arg(&self.workspace.path);
-            worktree_cmd.current_dir(&self.workspace.state.project.path);
-
-            run_command(worktree_cmd, "git worktree remove").await?;
+            worktree::remove(self.workspace, self.force).await?;
         }
 
         tracing::info!("Removed {}", self.workspace.path.display());

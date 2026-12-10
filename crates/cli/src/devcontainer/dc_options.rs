@@ -22,6 +22,8 @@ pub(crate) struct DcOptions {
     /// Git worktrees have a simple `.git` file that points to the actual `.git` directory. If that
     /// directory isn't available, then no git commands will work. By mounting it at its original
     /// path in the devcontainer, `git` should just work, both inside and out of the container.
+    ///
+    /// In a jj project, the project's `.jj` directory is mounted the same way.
     // NOTE: This is an Option to support merging configs.
     #[schemars(extend("default" = true))]
     mount_git: Option<bool>,

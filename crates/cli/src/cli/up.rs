@@ -99,6 +99,9 @@ impl Up {
             hooks::run(&config.hooks, Hook::BeforeUp, &workspace).await?;
 
             if !workspace.is_root {
+                if self.branch.is_some() && worktree::uses_jj(&state.project.path) {
+                    eyre::bail!("--branch does not apply to a jj project; use --from");
+                }
                 let branch = worktree::resolve_branch(
                     self.branch.as_deref(),
                     config.branch_template(state.project),

@@ -6,6 +6,29 @@ here.
 NOTE: Document the dangers of `mountGit` -- a container can write to it, which
 could result in host execution.
 
+## jj workspaces
+
+A project whose root has a `.jj` directory is treated as a
+[jj](https://jj-vcs.dev) repository. It must be colocated with Git, and needs jj
+0.46 or newer, where `jj workspace add` makes each workspace a Git worktree too.
+
+- `dc up NAME` runs `jj workspace add` instead of `git worktree add`. There is
+  no branch to check out, so `--detach` and the `branch` templates do nothing
+  and `--branch` is an error. `--from` takes a jj revision; without it, jj
+  starts the workspace from its `revsets.workspace-add`, not the root's HEAD.
+- `dc destroy` runs `jj workspace forget` and deletes the directory. jj
+  snapshots the workspace first, so its changes stay in the repository as a
+  commit, with or without `--force`.
+- `mountGit` mounts the project's `.jj` directory along with `.git`, so `jj`
+  works in the container if it is installed there. jj links a workspace to its
+  repository by relative path, so it only works from the workspace's host path,
+  which is also mounted, and not from `workspaceFolder`.
+
+A workspace made by hand with `jj workspace add` is picked up like any other
+worktree. `dc status` still shows `git status`, which in a jj workspace counts
+everything in the working-copy commit as modified, so `dc destroy` asks for
+`--force` unless that commit is empty.
+
 ## `dc up --from`
 
 `dc up NAME --from main` starts the new worktree's branch (or detached HEAD,
