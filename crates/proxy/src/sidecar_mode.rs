@@ -120,9 +120,10 @@ fn load_tls(dir: &Path, hostname: &str) -> Option<TlsAcceptor> {
             return None;
         }
     };
-    let config = match ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = match ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .and_then(|builder| builder.with_no_client_auth().with_single_cert(certs, key))
     {
         Ok(c) => c,
         Err(e) => {

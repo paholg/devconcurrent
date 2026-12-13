@@ -244,7 +244,7 @@ fn tls_config(ca_root: &Path) -> Result<ClientConfig> {
         eyre::bail!("{} contains no certificates", path.display());
     }
 
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .wrap_err("build a tls client")

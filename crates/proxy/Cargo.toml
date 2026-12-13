@@ -13,17 +13,17 @@ axum = "0.8.9"
 axum-reverse-proxy = { version = "2.4.0", default-features = false }
 docker = { path = "../docker" }
 eyre = "0.6.14"
-fqdn = "0.5.2"
+fqdn = "0.5.3"
 fqdn-trie = "0.5.0"
 futures-util = "0.3.34"
-hickory-proto = "0.26.3"
-hickory-server = "0.26.3"
-http = "1.5.0"
-hyper = { version = "1.12.0", features = ["http1", "server"] }
-hyper-util = { version = "0.1.21", features = ["service", "tokio"] }
+hickory-proto = "0.26.4"
+hickory-server = "0.26.4"
+http = "1.6.0"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["service", "tokio"] }
 indexmap.workspace = true
 rcgen = { workspace = true }
-rustls = "0.23.46"
+rustls = "0.23.49"
 serde_json.workspace = true
 shared = { path = "../shared" }
 time = "0.3"

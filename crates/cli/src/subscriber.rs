@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use console::{Color, Style, style};
 use indicatif::ProgressStyle;
 use jiff::fmt::friendly::SpanPrinter;
-use jiff::{Unit, Zoned};
+use jiff::{Unit, ZonedDateTime};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Record};
 use tracing::{Event, Id, Subscriber};
@@ -24,7 +24,7 @@ pub(crate) const CHILD_STDOUT: &str = "devconcurrent::child::stdout";
 pub(crate) const CHILD_STDERR: &str = "devconcurrent::child::stderr";
 
 /// `base` says which stream the timestamp is for.
-fn ts(time: &Zoned, base: Style) -> String {
+fn ts(time: &ZonedDateTime, base: Style) -> String {
     let ts = time.strftime("%F %T");
     base.black().bright().apply_to(ts).to_string()
 }
@@ -106,7 +106,7 @@ struct SpanTiming {
     description: Option<String>,
     message: Option<String>,
     finish_message: Option<String>,
-    start: Zoned,
+    start: ZonedDateTime,
     entered: AtomicBool,
     /// Set through `run::mark_failed` when the span's work returned an error.
     failed: AtomicBool,
@@ -146,7 +146,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for DcLayer {
             description: visitor.description,
             message: visitor.message,
             finish_message: visitor.finish_message,
-            start: Zoned::now(),
+            start: ZonedDateTime::now(),
             entered: AtomicBool::new(false),
             failed: AtomicBool::new(visitor.failed),
         });
@@ -177,7 +177,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for DcLayer {
         }
 
         let mut line = head(timing.name.as_ref(), false);
-        line.push_str(&ts(&Zoned::now(), Style::new()));
+        line.push_str(&ts(&ZonedDateTime::now(), Style::new()));
         if let Some(ref message) = timing.message {
             let _ = write!(line, " {message}:");
         }
@@ -194,7 +194,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for DcLayer {
             return;
         };
 
-        let now = Zoned::now();
+        let now = ZonedDateTime::now();
         let mut line = head(timing.name.as_ref(), false);
         line.push_str(&ts(&now, Style::new()));
 
@@ -270,7 +270,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for DcLayer {
             .apply_to(format!("{level:>5}"));
 
         let mut line = head(name.as_ref(), to_stderr);
-        line.push_str(&ts(&Zoned::now(), base.clone()));
+        line.push_str(&ts(&ZonedDateTime::now(), base.clone()));
         let _ = write!(line, " {level} {msg}");
 
         let _ = if to_stderr {
