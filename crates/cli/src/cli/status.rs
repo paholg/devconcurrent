@@ -6,10 +6,11 @@ use std::time::Duration;
 use clap::Args;
 use console::style;
 
+use crate::background;
 use crate::bytes::Bytes;
 use crate::cli::status::data::{
     ContainerRow, ContainerSources, ContainerState, ContainerStates, Cpu, Execs, FwdPorts, Info,
-    Ports, PrevSample, Stats, WsSources,
+    Ports, PrevSample, Stats, WsSources, WsState,
 };
 use crate::config::Config;
 use crate::docker::DockerClient;
@@ -179,7 +180,7 @@ impl Status {
                 .map(|ws| {
                     (
                         ws.name.clone(),
-                        build_sources(docker.clone(), ws.path.clone()),
+                        build_sources(docker.clone(), ws.path.clone(), background::Paths::new(ws)),
                     )
                 })
                 .collect(),
@@ -386,19 +387,24 @@ fn spawn_git(path: PathBuf) -> Gatherer<Datum<String>> {
 
 /// The per-workspace Docker gatherers. `stats`/`execs` derive off `info` to
 /// reuse the ids it discovers, so each runs independently without re-enumerating.
-fn build_sources(docker: Arc<DockerClient>, path: PathBuf) -> WsSources {
+fn build_sources(
+    docker: Arc<DockerClient>,
+    path: PathBuf,
+    background: background::Paths,
+) -> WsSources {
     let info = {
         let docker = docker.clone();
         Gatherer::spawn(PERIOD, move || {
             let docker = docker.clone();
             let path = path.clone();
+            let background = background.clone();
             async move {
                 let containers = docker
                     .workspace_compose_info(&path)
                     .await
                     .unwrap_or_default();
                 let status = match containers.iter().map(|c| c.state).max() {
-                    Some(s) => Datum::Value(ContainerState(s)),
+                    Some(s) => Datum::Value(WsState::new(s, background.status())),
                     None => Datum::NotApplicable,
                 };
                 let ids = containers.iter().map(|c| c.id.clone()).collect();

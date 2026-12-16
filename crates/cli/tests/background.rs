@@ -66,10 +66,21 @@ impl Project {
         self.dir.path().join(&self.name)
     }
 
-    /// Run `dc` through the bash wrapper, which hangs if the background process keeps fd 3 open.
     fn dc(&self, args: &str) -> Output {
+        let out = self.try_dc(args);
+        assert!(
+            out.status.success(),
+            "dc {args}:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    }
+
+    /// Run `dc` through the bash wrapper, which hangs if the background process keeps fd 3 open.
+    fn try_dc(&self, args: &str) -> Output {
         let script = format!("source <(COMPLETE=bash \"$DC\"); dc {args}");
-        let out = Command::new("bash")
+        Command::new("bash")
             .args(["-c", &script])
             .current_dir(self.repo())
             .env("DC", env!("CARGO_BIN_EXE_devconcurrent"))
@@ -78,14 +89,7 @@ impl Project {
             .env("DEVCONCURRENT_CONFIG", self.dir.path())
             .env_remove("DEVCONCURRENT_PROJECT")
             .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "dc {args}:\n{}\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        out
+            .unwrap()
     }
 
     fn release(&self) {
@@ -155,8 +159,20 @@ fn up_returns_at_wait_for_and_finishes_in_the_background() {
         "{stdout}"
     );
 
-    project.release();
-    project.wait_for("setup", |p| p.state_is("succeeded"));
+    let out = project.dc("x true");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("still being set up"), "{stderr}");
+    let out = project.dc("status");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("setting up"), "{stdout}");
+
+    let follow = std::thread::scope(|s| {
+        let follow = s.spawn(|| project.dc("logs -f"));
+        std::thread::sleep(Duration::from_millis(300));
+        project.release();
+        follow.join().unwrap()
+    });
+    assert!(project.state_is("succeeded"));
     assert_eq!(
         project.steps(),
         ["onCreate", "afterWaitFor", "postCreate", "afterUp"]
@@ -164,6 +180,11 @@ fn up_returns_at_wait_for_and_finishes_in_the_background() {
     let log = std::fs::read_to_string(&project.files()[1]).unwrap();
     assert!(log.lines().any(|l| l == "waiting"), "{log}");
     assert!(!log.contains('\u{1b}'), "{log}");
+    assert_eq!(String::from_utf8_lossy(&follow.stdout), log);
+
+    let out = project.dc("x true");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("set up"), "{stderr}");
 }
 
 #[test]
@@ -189,10 +210,11 @@ fn a_background_failure_is_recorded_and_skips_after_up() {
         .output()
         .unwrap();
 
-    project.wait_for("setup", |p| p.state_is("failed"));
-    assert_eq!(project.steps(), ["onCreate", "afterWaitFor"]);
-    let log = std::fs::read_to_string(&project.files()[1]).unwrap();
+    let out = project.try_dc("logs -f");
+    assert!(!out.status.success());
+    let log = String::from_utf8_lossy(&out.stdout);
     assert!(log.contains("Error:"), "{log}");
+    assert_eq!(project.steps(), ["onCreate", "afterWaitFor"]);
 }
 
 /// A stopped background process must not run `afterUp`.

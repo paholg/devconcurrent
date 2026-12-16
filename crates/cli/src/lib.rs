@@ -41,10 +41,13 @@ pub async fn cli_main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
 
+    print_error(&err);
+    ExitCode::FAILURE
+}
+
+pub(crate) fn print_error(err: &eyre::Report) {
     let error = style("Error:").red().bright().for_stderr();
     subscriber::eprintln(&format!("{error} {err:?}"));
-
-    ExitCode::FAILURE
 }
 
 async fn run() -> eyre::Result<()> {

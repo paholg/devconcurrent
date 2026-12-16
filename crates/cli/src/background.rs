@@ -8,11 +8,11 @@
 //! for whether it's running, as a process that crashes can't update its status.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{Read, Seek, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::io::{IsTerminal, Read, Seek, Write};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use color_eyre::{Section, SectionExt};
@@ -39,25 +39,102 @@ pub(crate) enum Status {
     Failed,
 }
 
+/// The contents of the state file.
 #[derive(Debug, Serialize, Deserialize)]
-struct Contents {
+struct State {
     /// The PID doubles as the process group ID, so that `stop` can kill any children.
     pid: i32,
     status: Status,
 }
 
-struct Paths {
+impl State {
+    /// The JSON is padded to this size, so that a single write always replaces the previous one in
+    /// full, and nothing can read a partial update.
+    const SIZE: usize = 64;
+
+    /// The current process's state.
+    fn new(status: Status) -> Self {
+        Self {
+            pid: rustix::process::getpid().as_raw_nonzero().get(),
+            status,
+        }
+    }
+
+    /// Returns `None` if nothing has been written yet.
+    fn read(mut file: &File) -> Option<Self> {
+        let mut json = String::new();
+        file.rewind().ok()?;
+        file.read_to_string(&mut json).ok()?;
+        serde_json::from_str(&json).ok()
+    }
+
+    fn write(&self, mut file: &File) -> eyre::Result<()> {
+        let mut json = serde_json::to_vec(self)?;
+        json.resize(Self::SIZE, b' ');
+        file.rewind()?;
+        file.write_all(&json)?;
+        Ok(())
+    }
+}
+
+/// The paths to the files of a workspace's background process.
+#[derive(Clone)]
+pub(crate) struct Paths {
     state: PathBuf,
     log: PathBuf,
 }
 
 impl Paths {
-    fn new(workspace: &Workspace<'_>) -> Self {
+    pub(crate) fn new(workspace: &Workspace<'_>) -> Self {
         let dir = workspace.state.project_working_dir();
         Self {
             state: dir.join(format!("{}-up.json", workspace.name)),
             log: dir.join(format!("{}-up.log", workspace.name)),
         }
+    }
+
+    /// The background process's status, or `None` if the last `up` didn't start one.
+    pub(crate) fn status(&self) -> Option<Status> {
+        self.open().ok()??.status()
+    }
+
+    /// Returns `None` if the last `up` didn't start a background process.
+    pub(crate) fn open(&self) -> eyre::Result<Option<Process>> {
+        let open = |path: &Path| match File::open(path) {
+            Ok(file) => Ok(Some(file)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).wrap_err_with(|| format!("failed to open {}", path.display())),
+        };
+        let (Some(state), Some(log)) = (open(&self.state)?, open(&self.log)?) else {
+            return Ok(None);
+        };
+        Ok(Some(Process { state, log }))
+    }
+}
+
+/// A handle for observing a background process.
+///
+/// It holds the files open, so it keeps referring to the same process even if another `up` starts
+/// a new one.
+pub(crate) struct Process {
+    state: File,
+    pub(crate) log: File,
+}
+
+impl Process {
+    pub(crate) fn status(&self) -> Option<Status> {
+        let status = State::read(&self.state)?.status;
+        // Only check the lock if necessary, as doing so briefly locks the file.
+        if status != Status::Running || self.state.try_lock_shared().is_err() {
+            return Some(status);
+        }
+        let _ = self.state.unlock();
+
+        // The process has exited. Read the status again, in case it finished since the first read.
+        Some(match State::read(&self.state)?.status {
+            Status::Running => Status::Failed,
+            status => status,
+        })
     }
 }
 
@@ -80,11 +157,12 @@ const STARTED: u8 = b'+';
 pub(crate) struct Background {
     // Not a pipe; if the background process died, writing to a pipe would kill `up` with SIGPIPE.
     socket: UnixStream,
-    log: PathBuf,
 }
 
 impl Background {
     /// Start the workspace's background process. Any previous one must be [`stop`]ped first.
+    ///
+    /// It notifies the current terminal, if there is one, when it finishes.
     pub(crate) fn spawn(workspace: &Workspace<'_>) -> eyre::Result<Self> {
         let paths = Paths::new(workspace);
         let exe = std::env::current_exe().wrap_err("failed to find the current executable")?;
@@ -98,15 +176,20 @@ impl Background {
             .arg(&paths.state)
             .env_remove(SHELL_FD);
 
-        Self::start(cmd, paths.log)
+        Self::start(cmd, &paths.log, terminal()?)
     }
 
-    fn start(mut cmd: Command, log: PathBuf) -> eyre::Result<Self> {
+    fn start(mut cmd: Command, log: &Path, terminal: Option<OwnedFd>) -> eyre::Result<Self> {
         let file =
-            File::create(&log).wrap_err_with(|| format!("failed to create {}", log.display()))?;
+            File::create(log).wrap_err_with(|| format!("failed to create {}", log.display()))?;
+        // `Running::start` takes the terminal from stdout, and then points stdout at the log.
+        let stdout = match terminal {
+            Some(terminal) => Stdio::from(terminal),
+            None => Stdio::from(file.try_clone()?),
+        };
         let (mut socket, background_socket) = UnixStream::pair()?;
         cmd.stdin(OwnedFd::from(background_socket))
-            .stdout(file.try_clone()?)
+            .stdout(stdout)
             .stderr(file)
             .spawn()
             .wrap_err("failed to start the background process")?;
@@ -119,21 +202,20 @@ impl Background {
         let mut received = [0];
         let result = socket.read_exact(&mut received);
         if result.is_err() || received != [STARTED] {
-            let output = std::fs::read_to_string(&log).unwrap_or_default();
+            let output = std::fs::read_to_string(log).unwrap_or_default();
             return Err(eyre::eyre!("the background process failed to start")
                 .section(output.trim().to_owned().header("output:")));
         }
-        Ok(Self { socket, log })
+        Ok(Self { socket })
     }
 
     pub(crate) fn send(&mut self, step: Step) -> eyre::Result<()> {
         self.write(&Message::Step(Box::new(step)))
     }
 
-    /// Tell the background process that there are no more steps. Returns the path to its log.
-    pub(crate) fn finish(mut self) -> eyre::Result<PathBuf> {
-        self.write(&Message::Done)?;
-        Ok(self.log)
+    /// Tell the background process that there are no more steps.
+    pub(crate) fn finish(mut self) -> eyre::Result<()> {
+        self.write(&Message::Done)
     }
 
     fn write(&mut self, message: &Message) -> eyre::Result<()> {
@@ -145,9 +227,25 @@ impl Background {
     }
 }
 
+/// The terminal that any of the standard streams is connected to.
+///
+/// This clones the file descriptor rather than returning a path, as the path could refer to a
+/// different terminal by the time it's used.
+fn terminal() -> std::io::Result<Option<OwnedFd>> {
+    let (stdin, stdout, stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+    let streams: [BorrowedFd<'_>; 3] = [stderr.as_fd(), stdin.as_fd(), stdout.as_fd()];
+    streams
+        .into_iter()
+        .find(IsTerminal::is_terminal)
+        .map(|fd| fd.try_clone_to_owned())
+        .transpose()
+}
+
 /// The background process's own state, and its connection to the foreground process.
 pub(crate) struct Running {
     state: File,
+    /// The terminal to notify, if any.
+    terminal: Option<File>,
     messages: UnboundedReceiver<eyre::Result<Message>>,
 }
 
@@ -167,12 +265,22 @@ impl Running {
         // Steps inherit stdin, so replace it to keep the socket from them.
         let mut socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
         rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
+        // Likewise for the terminal, if there is one. stderr is always the log.
+        let stdout = std::io::stdout();
+        let terminal = if stdout.is_terminal() {
+            let terminal = stdout.as_fd().try_clone_to_owned()?;
+            rustix::stdio::dup2_stdout(std::io::stderr())?;
+            Some(File::from(terminal))
+        } else {
+            None
+        };
         rustix::process::setsid().wrap_err("failed to detach from the terminal")?;
 
-        write_state(&file, Status::Running)?;
+        State::new(Status::Running).write(&file)?;
         socket.write_all(&[STARTED])?;
         Ok(Self {
             state: file,
+            terminal,
             messages: receive(socket)?,
         })
     }
@@ -187,14 +295,26 @@ impl Running {
         eyre::bail!("`dc` exited before it had sent everything there is to run")
     }
 
-    pub(crate) fn finish(self, succeeded: bool) -> eyre::Result<()> {
-        let status = if succeeded {
-            Status::Succeeded
-        } else {
-            Status::Failed
-        };
-        write_state(&self.state, status)
+    /// Record the final status, and send `message` to the terminal, if there is one.
+    pub(crate) fn finish(self, status: Status, message: &str) -> eyre::Result<()> {
+        State::new(status).write(&self.state)?;
+        // Do this last, as it blocks if the terminal's output is paused. Ignore errors, as the
+        // terminal may have been closed.
+        if let Some(mut terminal) = self.terminal {
+            let _ = terminal.write_all(notification(message).as_bytes());
+        }
+        Ok(())
     }
+}
+
+/// The escape codes for a desktop notification (OSC 9), followed by a bell for terminals that don't
+/// support them.
+///
+/// These don't print anything or move the cursor, so they are safe to send while another program is
+/// using the terminal.
+fn notification(message: &str) -> String {
+    let message: String = message.chars().filter(|c| !c.is_control()).collect();
+    format!("\x1b]9;{message}\x1b\\\x07")
 }
 
 /// Queue messages as they arrive, so that the foreground process never has to wait for a step to
@@ -217,17 +337,6 @@ fn receive(socket: UnixStream) -> eyre::Result<UnboundedReceiver<eyre::Result<Me
     Ok(rx)
 }
 
-fn write_state(mut state: &File, status: Status) -> eyre::Result<()> {
-    let contents = serde_json::to_vec(&Contents {
-        pid: rustix::process::getpid().as_raw_nonzero().get(),
-        status,
-    })?;
-    state.set_len(0)?;
-    state.rewind()?;
-    state.write_all(&contents)?;
-    Ok(())
-}
-
 /// Stop the workspace's background process, if there is one, and remove its files.
 ///
 /// Call this before recreating or removing containers; otherwise, the background process could fail
@@ -239,7 +348,7 @@ pub(crate) async fn stop(workspace: &Workspace<'_>) -> eyre::Result<()> {
 }
 
 async fn stop_at(paths: &Paths) -> eyre::Result<()> {
-    let mut state = match File::open(&paths.state) {
+    let state = match File::open(&paths.state) {
         Ok(state) => state,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => {
@@ -248,6 +357,7 @@ async fn stop_at(paths: &Paths) -> eyre::Result<()> {
     };
 
     let deadline = Instant::now() + STOP_TIMEOUT;
+    let mut attempts = 0;
     let mut signalled = false;
     loop {
         match state.try_lock() {
@@ -255,8 +365,14 @@ async fn stop_at(paths: &Paths) -> eyre::Result<()> {
             Err(TryLockError::WouldBlock) => {}
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
-        // The lock is held, so the process is alive and the PID is current.
-        if !signalled && let Some(pid) = read_pid(&mut state) {
+        attempts += 1;
+        // The lock is held, so the process is alive and the PID is current. Only trust that on the
+        // second attempt, as `Process::status` may have held the lock on the first.
+        if attempts > 1
+            && !signalled
+            && let Some(State { pid, .. }) = State::read(&state)
+            && let Some(pid) = Pid::from_raw(pid)
+        {
             tracing::info!("Stopping the previous `up`, still running in the background");
             match rustix::process::kill_process_group(pid, Signal::TERM) {
                 Ok(()) | Err(rustix::io::Errno::SRCH) => signalled = true,
@@ -280,14 +396,6 @@ async fn stop_at(paths: &Paths) -> eyre::Result<()> {
     Ok(())
 }
 
-fn read_pid(state: &mut File) -> Option<Pid> {
-    let mut contents = String::new();
-    state.rewind().ok()?;
-    state.read_to_string(&mut contents).ok()?;
-    let contents: Contents = serde_json::from_str(&contents).ok()?;
-    Pid::from_raw(contents.pid)
-}
-
 #[cfg(test)]
 mod tests {
     use indexmap::IndexMap;
@@ -307,7 +415,9 @@ mod tests {
     #[tokio::test]
     async fn nothing_to_stop() {
         let dir = tempfile::tempdir().unwrap();
-        stop_at(&paths(dir.path())).await.unwrap();
+        let paths = paths(dir.path());
+        stop_at(&paths).await.unwrap();
+        assert_eq!(paths.status(), None);
     }
 
     #[tokio::test]
@@ -315,7 +425,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
         std::fs::write(&paths.log, "done").unwrap();
-        write_state(&File::create(&paths.state).unwrap(), Status::Succeeded).unwrap();
+        State::new(Status::Succeeded)
+            .write(&File::create(&paths.state).unwrap())
+            .unwrap();
 
         stop_at(&paths).await.unwrap();
         assert!(!paths.state.exists() && !paths.log.exists());
@@ -326,10 +438,41 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "exit 1"]);
-        let err = Background::start(cmd, dir.path().join("log"))
+        let err = Background::start(cmd, &dir.path().join("log"), None)
             .err()
             .expect("it never says that it has");
         assert!(format!("{err:#}").contains("failed to start"), "{err:#}");
+    }
+
+    #[test]
+    fn a_process_that_died_has_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        std::fs::write(&paths.log, "").unwrap();
+        let state = File::create(&paths.state).unwrap();
+        State::new(Status::Running).write(&state).unwrap();
+
+        state.try_lock().unwrap();
+        assert_eq!(paths.status(), Some(Status::Running));
+        drop(state);
+        assert_eq!(paths.status(), Some(Status::Failed));
+    }
+
+    #[test]
+    fn a_shorter_status_overwrites_a_longer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state");
+        let state = File::create(&path).unwrap();
+        for status in [Status::Succeeded, Status::Failed] {
+            State::new(status).write(&state).unwrap();
+            let read = State::read(&File::open(&path).unwrap()).unwrap();
+            assert_eq!(read.status, status);
+        }
+    }
+
+    #[test]
+    fn notifications_cannot_contain_escape_codes() {
+        assert_eq!(notification("a\x1b]0;b\x07c"), "\x1b]9;a]0;bc\x1b\\\x07");
     }
 
     fn touch(path: &Path) -> Step {
@@ -346,12 +489,10 @@ mod tests {
     /// Both ends of the connection, without spawning a process.
     fn pair(dir: &Path) -> (Background, Running) {
         let (socket, background_socket) = UnixStream::pair().unwrap();
-        let background = Background {
-            socket,
-            log: dir.join("log"),
-        };
+        let background = Background { socket };
         let running = Running {
             state: File::create(dir.join("state")).unwrap(),
+            terminal: None,
             messages: receive(background_socket).unwrap(),
         };
         (background, running)

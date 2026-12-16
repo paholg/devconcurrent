@@ -9,6 +9,7 @@ This document contains the help content for the `devconcurrent` command-line pro
 * [`devconcurrent exec`↴](#devconcurrent-exec)
 * [`devconcurrent fwd`↴](#devconcurrent-fwd)
 * [`devconcurrent fwd stop`↴](#devconcurrent-fwd-stop)
+* [`devconcurrent logs`↴](#devconcurrent-logs)
 * [`devconcurrent compose`↴](#devconcurrent-compose)
 * [`devconcurrent destroy`↴](#devconcurrent-destroy)
 * [`devconcurrent show`↴](#devconcurrent-show)
@@ -39,6 +40,7 @@ A tool for managing devcontainers, especially when combined with git worktrees
 * `up` — Bring up a workspace, creating it if it does not exist
 * `exec` — Exec into a running devcontainer
 * `fwd` — Forward configured `forwardPorts` to a running workspace
+* `logs` — Show the output of the commands that `up` runs in the background
 * `compose` — Run `docker compose` against the given workspace
 * `destroy` — Fully destroy the workspace; equivalent to `docker compose down -v --rmi local --remove-orphans && git worktree remove`
 * `show` — Show some value
@@ -108,6 +110,22 @@ Forward configured `forwardPorts` to a running workspace
 Stop forwarding ports (remove sidecar containers)
 
 **Usage:** `devconcurrent fwd stop`
+
+
+
+## `devconcurrent logs`
+
+Show the output of the commands that `up` runs in the background
+
+**Usage:** `devconcurrent logs [OPTIONS] [WORKSPACE]`
+
+###### **Arguments:**
+
+* `<WORKSPACE>` — Workspace name
+
+###### **Options:**
+
+* `-f`, `--follow` — Keep printing until the commands finish; exits with an error if they fail
 
 
 

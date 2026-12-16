@@ -6,6 +6,7 @@ use docker::ContainerStatus;
 use eyre::eyre;
 use indexmap::IndexMap;
 
+use crate::background::{self, Status};
 use crate::cli::State;
 use crate::config::Config;
 use crate::devcontainer::substitution;
@@ -37,6 +38,17 @@ impl Exec {
                 "workspace is not running: {}",
                 workspace.path.display()
             ));
+        }
+        match background::Paths::new(&workspace).status() {
+            Some(Status::Running) => tracing::warn!(
+                "This workspace is still being set up; see `dc logs -f {}`",
+                workspace.name
+            ),
+            Some(Status::Failed) => tracing::warn!(
+                "Setting up this workspace failed; see `dc logs {}`",
+                workspace.name
+            ),
+            Some(Status::Succeeded) | None => {}
         }
         let container_id = workspace_full.service_container_id()?;
         let container =

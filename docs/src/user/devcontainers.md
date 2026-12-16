@@ -38,10 +38,15 @@ For example, you might run this to pick up changes to a workspace:
 git rebase origin/main && dc up
 ```
 
-Note: `dc up` finishes onces the `watiFor` command is run (default
-`updateContentCommand`), backgrounding the remaining lifcycle commands and
+Note: `dc up` finishes once the `waitFor` command is run (default
+`updateContentCommand`), backgrounding the remaining lifecycle commands and
 notifying you when they are complete. You can use `--wait` to block on all of
 them, or `dc logs -f` to watch the progress.
+
+### `dc logs NAME`
+
+Show the output of the commands `dc up` left running in the background. Use
+`-f/--follow` to keep printing until they finish.
 
 ### `dc destroy NAME`
 
@@ -50,7 +55,8 @@ This will always remove the containers and any volumes.
 ### `dc status`
 
 This command is enriched with information about the containers; status, memory
-used, etc.
+used, etc. It also shows if a workspace is still being set up in the background,
+or if that failed.
 
 Use `-l/--live` to include CPU and keep it running, and `-w/--workspace NAME` to
 instead view a single workspace by container.

@@ -4,6 +4,7 @@ use console::{Color, style};
 use docker::ContainerStatus;
 
 use crate::{
+    background,
     bytes::Bytes,
     table::{Datum, Gatherer},
 };
@@ -49,6 +50,35 @@ impl fmt::Display for ContainerState {
             | ContainerStatus::Stopping => Color::Yellow,
         };
         write!(f, "{}", style(self.0).fg(color).bright())
+    }
+}
+
+/// A workspace's status. This is the status of its containers, unless they are running but setup is
+/// unfinished or failed.
+#[derive(Clone, Copy)]
+pub(crate) enum WsState {
+    Containers(ContainerState),
+    SettingUp,
+    SetupFailed,
+}
+
+impl WsState {
+    pub(crate) fn new(containers: ContainerStatus, background: Option<background::Status>) -> Self {
+        match (containers, background) {
+            (ContainerStatus::Running, Some(background::Status::Running)) => Self::SettingUp,
+            (ContainerStatus::Running, Some(background::Status::Failed)) => Self::SetupFailed,
+            _ => Self::Containers(ContainerState(containers)),
+        }
+    }
+}
+
+impl fmt::Display for WsState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Containers(state) => state.fmt(f),
+            Self::SettingUp => write!(f, "{}", style("setting up").yellow().bright()),
+            Self::SetupFailed => write!(f, "{}", style("setup failed").red().bright()),
+        }
     }
 }
 
@@ -99,7 +129,7 @@ impl fmt::Display for Ports {
 /// One `list_containers` call: status, docker ports, and the ids stats/execs
 /// need. Same command, so gathered together.
 pub(crate) struct Info {
-    pub status: Datum<ContainerState>,
+    pub status: Datum<WsState>,
     pub ids: Vec<String>,
 }
 

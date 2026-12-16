@@ -300,10 +300,10 @@ impl Up {
             for step in remaining {
                 background.send(step)?;
             }
-            let log = background.finish()?;
+            background.finish()?;
             tracing::info!(
-                "Continuing in the background: {names}. Log: {}",
-                log.display()
+                "Continuing in the background: {names}. Follow along with `dc logs -f {}`",
+                workspace.name
             );
         } else {
             for step in remaining {

@@ -10,6 +10,7 @@ mod destroy;
 mod exec;
 pub(crate) mod fwd;
 mod go;
+mod logs;
 pub(crate) mod proxy;
 mod run_background;
 mod show;
@@ -54,6 +55,7 @@ pub(crate) enum Commands {
     Exec(exec::Exec),
     #[command(visible_alias = "f")]
     Fwd(fwd::Fwd),
+    Logs(logs::Logs),
     #[command(visible_alias = "c")]
     Compose(compose::Compose),
     #[command()]
@@ -110,6 +112,7 @@ impl Cli {
             Commands::RunBackground(run_background) => run_background.run().await,
             Commands::Exec(exec) => exec.run(self.project, self.workspace).await,
             Commands::Fwd(fwd) => fwd.run(self.project, self.workspace).await,
+            Commands::Logs(logs) => logs.run(self.project, self.workspace).await,
             Commands::Compose(compose) => compose.run(self.project, self.workspace).await,
             Commands::Show(show) => show.run(self.project, self.workspace).await,
             Commands::Status(status) => status.run(self.project, self.workspace).await,

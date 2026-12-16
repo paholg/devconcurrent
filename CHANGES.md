@@ -20,9 +20,15 @@ what `dc up` does for any project with a `postCreateCommand`,
 `dc up --wait` to wait for everything, as before. Scripts that use the workspace
 right after, like `dc up && dc x just test`, will want it.
 
-* The background output goes to `<workspace>-up.log` in the project's worktree
-  folder; `dc up` prints the path. If a command fails, the error is there, and
-  neither the commands after it nor `afterUp` run.
+* `dc logs [WORKSPACE]` shows the background output. With `-f/--follow` it keeps
+  printing until setup finishes, and exits with an error if it failed, so it
+  also serves to wait for it.
+* If a command fails, neither the commands after it nor `afterUp` run.
+* When setup finishes or fails, the terminal `dc up` was run from gets a
+  notification: a desktop one if it supports OSC 9, and a bell otherwise. Nothing
+  is printed.
+* Meanwhile, `dc status` shows `setting up` for the workspace, or `setup failed`,
+  and `dc exec` says so on stderr before running your command.
 * Another `dc up` or a `dc destroy` of the workspace stops what is still running
   in the background.
 * A shell from `--exec` gets its environment before the background commands
