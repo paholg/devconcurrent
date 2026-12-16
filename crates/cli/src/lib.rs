@@ -20,6 +20,7 @@ pub mod devcontainer;
 mod docker;
 mod helpers;
 mod hooks;
+mod lock;
 pub mod run;
 mod state;
 mod subscriber;

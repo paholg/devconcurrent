@@ -1,7 +1,8 @@
 # Documenatation updates
 
-We're rewriting documentation, so changes in the meantime will be documented
-here.
+We're rewriting documentation, so changes that to behavior that needs to be
+documented in the meantime will be documented here. This is not a general
+changelog.
 
 NOTE: Document the dangers of `mountGit` -- a container can write to it, which
 could result in host execution.

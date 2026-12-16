@@ -12,6 +12,7 @@ use crate::complete::complete_workspace;
 use crate::config::Config;
 use crate::docker::compose::{self, compose_cmd, remove_override_file};
 use crate::hooks::{self, Hook};
+use crate::lock::WorkspaceLock;
 use crate::run::{self, Runnable, Runner, run_command};
 use crate::state::DevcontainerState;
 use crate::workspace::Workspace;
@@ -80,6 +81,7 @@ impl Destroy {
             force: self.force,
         };
 
+        let _lock = WorkspaceLock::acquire(&workspace)?;
         hooks::run(&config.hooks, Hook::BeforeDestroy, &workspace).await?;
         Runner::run(cleanup).await?;
         hooks::run(&config.hooks, Hook::AfterDestroy, &workspace).await?;

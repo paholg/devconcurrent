@@ -236,3 +236,18 @@ fn spinners_draw_on_a_terminal_and_clear_when_done() {
         );
     }
 }
+
+/// `up` holds the lock while `initializeCommand` runs, so running `up` from there must fail.
+#[test]
+fn a_second_up_of_the_same_workspace_is_refused() {
+    let out = piped(&format!(
+        "{:?}",
+        format!("{} up", env!("CARGO_BIN_EXE_devconcurrent"))
+    ));
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("another `up` or `destroy` is already running for workspace 'repo'"),
+        "{stderr}"
+    );
+}

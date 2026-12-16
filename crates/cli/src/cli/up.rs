@@ -18,6 +18,7 @@ use crate::devcontainer::substitution;
 use crate::docker::compose::{self, compose_cmd, compose_image, compose_ps_q, compose_pull};
 use crate::docker::{probe, uid};
 use crate::hooks::{self, Hook};
+use crate::lock::WorkspaceLock;
 use crate::run::cmd::NamedCmd;
 use crate::run::{self, Runner};
 use crate::state::DevcontainerState;
@@ -96,6 +97,7 @@ impl Up {
         let _guard = span.enter();
 
         let brought_up: eyre::Result<()> = async {
+            let lock = WorkspaceLock::acquire(&workspace)?;
             hooks::run(&config.hooks, Hook::BeforeUp, &workspace).await?;
 
             if !workspace.is_root {
@@ -115,7 +117,8 @@ impl Up {
 
             if state.has_devcontainer() {
                 // Runs `afterUp` itself, before any `--forward` or `--exec`.
-                self.up_devcontainer(&config, &state, &workspace).await?;
+                self.up_devcontainer(&config, &state, &workspace, lock)
+                    .await?;
             } else {
                 hooks::run(&config.hooks, Hook::AfterUp, &workspace).await?;
             }
@@ -144,6 +147,7 @@ impl Up {
         config: &Config,
         state: &State<'_>,
         workspace: &Workspace<'_>,
+        lock: WorkspaceLock,
     ) -> eyre::Result<()> {
         let devcontainer = state.devcontainer_for(&workspace.path)?;
         let devcontainer = &devcontainer;
@@ -276,6 +280,10 @@ impl Up {
         }
 
         hooks::run(&config.hooks, Hook::AfterUp, workspace).await?;
+
+        // The workspace is up. What's left can last as long as the user likes, and
+        // shouldn't keep them from recreating it.
+        drop(lock);
 
         // Port forward if requested
         if self.forward {
