@@ -7,6 +7,27 @@ changelog.
 NOTE: Document the dangers of `mountGit` -- a container can write to it, which
 could result in host execution.
 
+## `waitFor`
+
+`dc up` now honors `waitFor` from `devcontainer.json`: it is done once that
+command is, and the lifecycle commands after it, along with `finalizeCommand`
+and the `afterUp` hook, run in the background. `--forward` and `--exec` don't
+wait for them.
+
+Per the spec, `waitFor` defaults to `updateContentCommand`, so **this changes
+what `dc up` does for any project with a `postCreateCommand`,
+`postStartCommand`, `postAttachCommand`, or `finalizeCommand`**. Use
+`dc up --wait` to wait for everything, as before. Scripts that use the workspace
+right after, like `dc up && dc x just test`, will want it.
+
+* The background output goes to `<workspace>-up.log` in the project's worktree
+  folder; `dc up` prints the path. If a command fails, the error is there, and
+  neither the commands after it nor `afterUp` run.
+* Another `dc up` or a `dc destroy` of the workspace stops what is still running
+  in the background.
+* A shell from `--exec` gets its environment before the background commands
+  finish, so it won't see, for example, a `PATH` entry they add.
+
 ## `dc up --from`
 
 `dc up NAME --from main` starts the new worktree's branch (or detached HEAD,
@@ -42,12 +63,16 @@ afterDestroy = "echo bye"
 ```
 
 * `beforeUp` runs before the worktree is created, from the project root.
-* `afterUp` runs after every lifecycle command (including `finalizeCommand`)
-  and before `--forward`/`--exec`, from the workspace.
+* `afterWaitFor` runs once the `waitFor` command finishes, before
+  `--forward`/`--exec` and the remaining lifecycle commands, from the workspace.
+  Without a devcontainer, it runs right before `afterUp`.
+* `afterUp` runs after every lifecycle command (including `finalizeCommand`),
+  from the workspace. If any of those run in the background, so does it.
 * `beforeDestroy` runs before anything is removed, from the workspace.
 * `afterDestroy` runs once `destroy` finishes, from the project root.
 
-If a `before` hook fails, the operation does not happen.
+If a `before` hook fails, the operation does not happen, though anything an
+earlier `up` left running in the background has been stopped by then.
 
 ## `finalizeCommand`
 

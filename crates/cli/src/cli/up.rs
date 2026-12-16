@@ -4,17 +4,21 @@ use clap::Args;
 use clap_complete::ArgValueCompleter;
 use console::style;
 use eyre::WrapErr;
+use indexmap::IndexMap;
+use itertools::{Either, Itertools};
 use tracing::info_span;
 use tracing_indicatif::span_ext::IndicatifSpanExt;
 
 use docker::MANAGED_LABEL;
 
+use crate::background::{self, Background};
 use crate::cli::exec::{exec_interactive, remote_env};
 use crate::cli::fwd::forward;
 use crate::cli::{State, either_workspace, go, proxy};
 use crate::complete::complete_workspace;
 use crate::config::Config;
-use crate::devcontainer::substitution;
+use crate::devcontainer::lifecycle_command::LifecycleCommandTemplate;
+use crate::devcontainer::{DevcontainerConfig, WaitFor, substitution};
 use crate::docker::compose::{self, compose_cmd, compose_image, compose_ps_q, compose_pull};
 use crate::docker::{probe, uid};
 use crate::hooks::{self, Hook};
@@ -22,6 +26,7 @@ use crate::lock::WorkspaceLock;
 use crate::run::cmd::NamedCmd;
 use crate::run::{self, Runner};
 use crate::state::DevcontainerState;
+use crate::step::{Step, Target};
 use crate::workspace::Workspace;
 use crate::worktree;
 
@@ -47,6 +52,10 @@ pub(crate) struct Up {
     /// Navigate to the directory after creating (if using via shell wrapper)
     #[arg(short, long)]
     go: bool,
+
+    /// Wait for every lifecycle command, even those after `waitFor`
+    #[arg(long)]
+    wait: bool,
 
     /// Workspace name
     #[arg(value_name = "WORKSPACE", add = ArgValueCompleter::new(complete_workspace))]
@@ -98,6 +107,10 @@ impl Up {
 
         let brought_up: eyre::Result<()> = async {
             let lock = WorkspaceLock::acquire(&workspace)?;
+
+            // First, stop any background jobs from a prior run.
+            background::stop(&workspace).await?;
+
             hooks::run(&config.hooks, Hook::BeforeUp, &workspace).await?;
 
             if !workspace.is_root {
@@ -116,10 +129,11 @@ impl Up {
             }
 
             if state.has_devcontainer() {
-                // Runs `afterUp` itself, before any `--forward` or `--exec`.
+                // Runs `afterWaitFor` and `afterUp` itself.
                 self.up_devcontainer(&config, &state, &workspace, lock)
                     .await?;
             } else {
+                hooks::run(&config.hooks, Hook::AfterWaitFor, &workspace).await?;
                 hooks::run(&config.hooks, Hook::AfterUp, &workspace).await?;
             }
 
@@ -227,7 +241,6 @@ impl Up {
         Runner::run(cmd).await?;
 
         let container_id = compose_ps_q(devcontainer, workspace).await?;
-        let workdir = Some(devcontainer.workspace_folder.as_path());
 
         let container =
             probe::ContainerData::inspect(&devcontainer.docker().await?.client, &container_id)
@@ -244,45 +257,62 @@ impl Up {
             devcontainer.config.user_env_probe,
         )
         .await?;
-        let lifecycle_env = &remote_env(devcontainer, &context, probed)?;
+        let lifecycle_env = remote_env(devcontainer, &context, probed)?;
 
-        // Lifecycle commands: create-only commands run only on first creation
-        // For now, though, we always recreate.
-        for (name, cmd) in [
-            ("onCreateCommand", &devcontainer.config.on_create_command),
-            (
-                "updateContentCommand",
-                &devcontainer.config.update_content_command,
-            ),
-            (
-                "postCreateCommand",
-                &devcontainer.config.post_create_command,
-            ),
-            ("postStartCommand", &devcontainer.config.post_start_command),
-            (
-                "postAttachCommand",
-                &devcontainer.config.post_attach_command,
-            ),
-        ] {
-            let Some(cmd) = cmd else { continue };
-            cmd.render(name, &context)?
-                .run_in_container(name, &container_id, user, workdir, lifecycle_env)
-                .await
-                // The container id alone doesn't say which compose service to go
-                // poke at once the hook has failed.
-                .wrap_err_with(|| format!("service: {}", devcontainer.config.service))?;
-        }
-
+        let container_target = Target::Container {
+            id: container_id.clone(),
+            service: devcontainer.config.service.clone(),
+            user: user.map(str::to_owned),
+            workdir: devcontainer.workspace_folder.clone(),
+            env: lifecycle_env,
+        };
+        let step = |name: &str, cmd: &LifecycleCommandTemplate, target| {
+            eyre::Ok(Step {
+                name: name.to_owned(),
+                command: cmd.render(name, &context)?,
+                target,
+            })
+        };
+        let (waited_for, remaining) = lifecycle_commands(&devcontainer.config);
+        let in_container = |(name, cmd)| step(name, cmd, container_target.clone());
+        let waited_for: Vec<Step> = waited_for.into_iter().map(in_container).try_collect()?;
+        let mut remaining: Vec<Step> = remaining.into_iter().map(in_container).try_collect()?;
         if let Some(cmd) = &devcontainer.devconcurrent().finalize_command {
-            cmd.render("finalizeCommand", &context)?
-                .run_on_host("finalizeCommand", Some(&workspace.path), &[])
-                .await?;
+            let target = Target::Host {
+                dir: workspace.path.clone(),
+                env: IndexMap::new(),
+            };
+            remaining.push(step("finalizeCommand", cmd, target)?);
         }
 
-        hooks::run(&config.hooks, Hook::AfterUp, workspace).await?;
+        for step in waited_for {
+            step.run().await?;
+        }
+        hooks::run(&config.hooks, Hook::AfterWaitFor, workspace).await?;
 
-        // The workspace is up. What's left can last as long as the user likes, and
-        // shouldn't keep them from recreating it.
+        // `afterUp` runs wherever the last lifecycle command does; on its own, it doesn't need a
+        // background process.
+        let in_background = !self.wait && !remaining.is_empty();
+        remaining.extend(hooks::step(&config.hooks, Hook::AfterUp, workspace));
+        if in_background {
+            let names = remaining.iter().map(|step| &step.name).join(", ");
+            let mut background = Background::spawn(workspace)?;
+            for step in remaining {
+                background.send(step)?;
+            }
+            let log = background.finish()?;
+            tracing::info!(
+                "Continuing in the background: {names}. Log: {}",
+                log.display()
+            );
+        } else {
+            for step in remaining {
+                step.run().await?;
+            }
+        }
+
+        // Any background process holds its own lock by now. Release this one, so that a long-running
+        // `--forward` or `--exec` doesn't block another `up`.
         drop(lock);
 
         // Port forward if requested
@@ -405,6 +435,53 @@ impl Up {
     }
 }
 
+type NamedLifecycleCommand<'a> = (&'static str, &'a LifecycleCommandTemplate);
+
+/// The configured container lifecycle commands, in order, split into those up to and including
+/// `waitFor` and those after it.
+///
+/// Some should only run when the container is first created, but `up` always recreates it.
+fn lifecycle_commands(
+    config: &DevcontainerConfig,
+) -> (
+    Vec<NamedLifecycleCommand<'_>>,
+    Vec<NamedLifecycleCommand<'_>>,
+) {
+    [
+        (
+            "onCreateCommand",
+            &config.on_create_command,
+            Some(WaitFor::OnCreateCommand),
+        ),
+        (
+            "updateContentCommand",
+            &config.update_content_command,
+            Some(WaitFor::UpdateContentCommand),
+        ),
+        (
+            "postCreateCommand",
+            &config.post_create_command,
+            Some(WaitFor::PostCreateCommand),
+        ),
+        (
+            "postStartCommand",
+            &config.post_start_command,
+            Some(WaitFor::PostStartCommand),
+        ),
+        // `waitFor` can't be set to this, so it always comes after.
+        ("postAttachCommand", &config.post_attach_command, None),
+    ]
+    .into_iter()
+    .filter_map(|(name, cmd, stage)| Some(((name, cmd.as_ref()?), stage)))
+    .partition_map(|(cmd, stage)| {
+        if stage.is_some_and(|stage| stage <= config.wait_for) {
+            Either::Left(cmd)
+        } else {
+            Either::Right(cmd)
+        }
+    })
+}
+
 fn render_remote_user(
     devcontainer: &DevcontainerState,
     context: &substitution::Context<'_>,
@@ -415,4 +492,54 @@ fn render_remote_user(
         .as_ref()
         .map(|user| context.render_field("remoteUser", user))
         .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names of the commands up to `waitFor`, and of those after it.
+    fn split(wait_for: Option<&str>) -> (Vec<&'static str>, Vec<&'static str>) {
+        let mut config = serde_json::json!({
+            "dockerComposeFile": "docker-compose.yml",
+            "service": "app",
+            "workspaceFolder": "/workspace",
+            "onCreateCommand": "a",
+            "postCreateCommand": "b",
+            "postStartCommand": "c",
+            "postAttachCommand": "d",
+        });
+        if let Some(wait_for) = wait_for {
+            config["waitFor"] = wait_for.into();
+        }
+        let config = serde_json::from_value(config).expect("valid devcontainer config");
+        let (waited_for, remaining) = lifecycle_commands(&config);
+        let names = |cmds: Vec<NamedLifecycleCommand<'_>>| cmds.iter().map(|c| c.0).collect();
+        (names(waited_for), names(remaining))
+    }
+
+    #[test]
+    fn commands_split_after_wait_for() {
+        let all = [
+            "onCreateCommand",
+            "postCreateCommand",
+            "postStartCommand",
+            "postAttachCommand",
+        ];
+        for (wait_for, waited_for) in [
+            (Some("initializeCommand"), 0),
+            (Some("onCreateCommand"), 1),
+            // Defaults to `updateContentCommand`, which isn't configured here.
+            (None, 1),
+            (Some("postCreateCommand"), 2),
+            (Some("postStartCommand"), 3),
+        ] {
+            let (before, after) = all.split_at(waited_for);
+            assert_eq!(
+                split(wait_for),
+                (before.to_vec(), after.to_vec()),
+                "{wait_for:?}"
+            );
+        }
+    }
 }

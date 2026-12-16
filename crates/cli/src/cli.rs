@@ -11,6 +11,7 @@ mod exec;
 pub(crate) mod fwd;
 mod go;
 pub(crate) mod proxy;
+mod run_background;
 mod show;
 mod status;
 mod up;
@@ -47,6 +48,8 @@ pub(crate) struct Cli {
 pub(crate) enum Commands {
     #[command()]
     Up(up::Up),
+    #[command(hide = true)]
+    RunBackground(run_background::RunBackground),
     #[command(visible_alias = "x")]
     Exec(exec::Exec),
     #[command(visible_alias = "f")]
@@ -104,6 +107,7 @@ impl Cli {
     pub(crate) async fn run(self) -> eyre::Result<()> {
         match self.command {
             Commands::Up(up) => up.run(self.project, self.workspace).await,
+            Commands::RunBackground(run_background) => run_background.run().await,
             Commands::Exec(exec) => exec.run(self.project, self.workspace).await,
             Commands::Fwd(fwd) => fwd.run(self.project, self.workspace).await,
             Commands::Compose(compose) => compose.run(self.project, self.workspace).await,

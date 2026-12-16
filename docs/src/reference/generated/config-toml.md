@@ -15,10 +15,12 @@
   - [`shell.exportEnv`](#shell-exportenv) — Register a prompt hook to auto-set the variables from `customizations.devconcurrent.env` based on your current working directory.
 - [`worktree`](#worktree) — Worktree settings.
   - [`worktree.branch`](#worktree-branch) — Template for the default branch name for `up` on a new workspace
-- [`hooks`](#hooks) — Commands run on the host around `up` and `destroy`, for every project, whether or not it has a devcontainer.
+- [`hooks`](#hooks) — Commands to run on the host around `up` and `destroy` for every project, whether or not it has a devcontainer.
   - [`hooks.beforeUp`](#hooks-beforeup) — Runs at the start of `up`, before the worktree is created, from the project root.
     - [`hooks.beforeUp.<name>`](#hooks-beforeup-name) — A command: a string run with `/bin/sh -c`, or a program and its arguments.
-  - [`hooks.afterUp`](#hooks-afterup) — Runs once `up` has brought the workspace up, after every lifecycle command and before `--forward` or `--exec`, from the workspace.
+  - [`hooks.afterWaitFor`](#hooks-afterwaitfor) — Runs once the devcontainer's `waitFor` command has finished, before `--forward` or `--exec` and before the remaining lifecycle commands, from the workspace.
+    - [`hooks.afterWaitFor.<name>`](#hooks-afterwaitfor-name) — A command: a string run with `/bin/sh -c`, or a program and its arguments.
+  - [`hooks.afterUp`](#hooks-afterup) — Runs once `up` has brought the workspace up, after every lifecycle command, from the workspace.
     - [`hooks.afterUp.<name>`](#hooks-afterup-name) — A command: a string run with `/bin/sh -c`, or a program and its arguments.
   - [`hooks.beforeDestroy`](#hooks-beforedestroy) — Runs before `destroy` removes anything, from the workspace.
     - [`hooks.beforeDestroy.<name>`](#hooks-beforedestroy-name) — A command: a string run with `/bin/sh -c`, or a program and its arguments.
@@ -171,7 +173,7 @@ branch = "plg/{{ workspace }}"
 
 ## `hooks` {#hooks}
 
-Commands run on the host around `up` and `destroy`, for every project, whether
+Commands to run on the host around `up` and `destroy` for every project, whether
 or not it has a devcontainer.
 
 Each takes the same forms as a devcontainer lifecycle command: a string run
@@ -185,7 +187,7 @@ variables are set:
 - `DEVCONCURRENT_WORKSPACE_PATH`: the workspace directory
 - `DEVCONCURRENT_ROOT`: `true` for the root workspace, `false` otherwise
 
-If a `before` hook fails, the operation does not happen.
+If any hook errors, the command stops there.
 
 **Type**: `table`
 
@@ -201,10 +203,25 @@ A command: a string run with `/bin/sh -c`, or a program and its arguments.
 
 **Type**: `string | array<string>`
 
+### `hooks.afterWaitFor` {#hooks-afterwaitfor}
+
+Runs once the devcontainer's `waitFor` command has finished, before `--forward`
+or `--exec` and before the remaining lifecycle commands, from the workspace.
+Without a devcontainer, it runs right before `afterUp`.
+
+**Type**: `string | array<string> | table`
+
+#### `hooks.afterWaitFor.<name>` {#hooks-afterwaitfor-name}
+
+A command: a string run with `/bin/sh -c`, or a program and its arguments.
+
+**Type**: `string | array<string>`
+
 ### `hooks.afterUp` {#hooks-afterup}
 
-Runs once `up` has brought the workspace up, after every lifecycle command and
-before `--forward` or `--exec`, from the workspace.
+Runs once `up` has brought the workspace up, after every lifecycle command, from
+the workspace. If some of those run in the background, so does this; use
+`afterWaitFor` for something that should happen before `--forward` or `--exec`.
 
 **Type**: `string | array<string> | table`
 

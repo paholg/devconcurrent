@@ -6,6 +6,7 @@ use console::style;
 use docker::{PROJECT_LABEL, WORKSPACE_LABEL};
 use eyre::eyre;
 
+use crate::background;
 use crate::cli::go::go;
 use crate::cli::{State, confirm, either_workspace, safety_check};
 use crate::complete::complete_workspace;
@@ -82,6 +83,9 @@ impl Destroy {
         };
 
         let _lock = WorkspaceLock::acquire(&workspace)?;
+        // First, stop any background jobs from a prior run.
+        background::stop(&workspace).await?;
+
         hooks::run(&config.hooks, Hook::BeforeDestroy, &workspace).await?;
         Runner::run(cleanup).await?;
         hooks::run(&config.hooks, Hook::AfterDestroy, &workspace).await?;

@@ -86,7 +86,7 @@ pub(crate) struct Config {
     /// Worktree settings.
     #[serde(default)]
     pub(crate) worktree: WorktreeGlobal,
-    /// Commands run on the host around `up` and `destroy`, for every project, whether
+    /// Commands to run on the host around `up` and `destroy` for every project, whether
     /// or not it has a devcontainer.
     ///
     /// Each takes the same forms as a devcontainer lifecycle command: a string run
@@ -100,7 +100,7 @@ pub(crate) struct Config {
     /// - `DEVCONCURRENT_WORKSPACE_PATH`: the workspace directory
     /// - `DEVCONCURRENT_ROOT`: `true` for the root workspace, `false` otherwise
     ///
-    /// If a `before` hook fails, the operation does not happen.
+    /// If any hook errors, the command stops there.
     #[serde(default)]
     pub(crate) hooks: Hooks,
 }
@@ -111,8 +111,13 @@ pub(crate) struct Config {
 pub(crate) struct Hooks {
     /// Runs at the start of `up`, before the worktree is created, from the project root.
     pub(crate) before_up: Option<LifecycleCommand>,
-    /// Runs once `up` has brought the workspace up, after every lifecycle command and
-    /// before `--forward` or `--exec`, from the workspace.
+    /// Runs once the devcontainer's `waitFor` command has finished, before `--forward`
+    /// or `--exec` and before the remaining lifecycle commands, from the workspace.
+    /// Without a devcontainer, it runs right before `afterUp`.
+    pub(crate) after_wait_for: Option<LifecycleCommand>,
+    /// Runs once `up` has brought the workspace up, after every lifecycle command, from
+    /// the workspace. If some of those run in the background, so does this; use
+    /// `afterWaitFor` for something that should happen before `--forward` or `--exec`.
     pub(crate) after_up: Option<LifecycleCommand>,
     /// Runs before `destroy` removes anything, from the workspace.
     pub(crate) before_destroy: Option<LifecycleCommand>,

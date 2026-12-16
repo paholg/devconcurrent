@@ -66,9 +66,10 @@
       ]
     },
     "hooks": {
-      "description": "Commands run on the host around `up` and `destroy`, for every project, whether\nor not it has a devcontainer.\n\nEach takes the same forms as a devcontainer lifecycle command: a string run\nwith `/bin/sh -c`, an array run directly, or a map of named commands run in\nparallel. No `${...}` substitution applies. Instead, these environment\nvariables are set:\n\n- `DEVCONCURRENT_PROJECT`: the project name\n- `DEVCONCURRENT_PROJECT_PATH`: the project's root directory\n- `DEVCONCURRENT_WORKSPACE`: the workspace name\n- `DEVCONCURRENT_WORKSPACE_PATH`: the workspace directory\n- `DEVCONCURRENT_ROOT`: `true` for the root workspace, `false` otherwise\n\nIf a `before` hook fails, the operation does not happen.",
+      "description": "Commands to run on the host around `up` and `destroy` for every project, whether\nor not it has a devcontainer.\n\nEach takes the same forms as a devcontainer lifecycle command: a string run\nwith `/bin/sh -c`, an array run directly, or a map of named commands run in\nparallel. No `${...}` substitution applies. Instead, these environment\nvariables are set:\n\n- `DEVCONCURRENT_PROJECT`: the project name\n- `DEVCONCURRENT_PROJECT_PATH`: the project's root directory\n- `DEVCONCURRENT_WORKSPACE`: the workspace name\n- `DEVCONCURRENT_WORKSPACE_PATH`: the workspace directory\n- `DEVCONCURRENT_ROOT`: `true` for the root workspace, `false` otherwise\n\nIf any hook errors, the command stops there.",
       "default": {
         "beforeUp": null,
+        "afterWaitFor": null,
         "afterUp": null,
         "beforeDestroy": null,
         "afterDestroy": null
@@ -984,8 +985,20 @@
           ],
           "default": null
         },
+        "afterWaitFor": {
+          "description": "Runs once the devcontainer's `waitFor` command has finished, before `--forward`\nor `--exec` and before the remaining lifecycle commands, from the workspace.\nWithout a devcontainer, it runs right before `afterUp`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LifecycleCommand"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "afterUp": {
-          "description": "Runs once `up` has brought the workspace up, after every lifecycle command and\nbefore `--forward` or `--exec`, from the workspace.",
+          "description": "Runs once `up` has brought the workspace up, after every lifecycle command, from\nthe workspace. If some of those run in the background, so does this; use\n`afterWaitFor` for something that should happen before `--forward` or `--exec`.",
           "anyOf": [
             {
               "$ref": "#/definitions/LifecycleCommand"

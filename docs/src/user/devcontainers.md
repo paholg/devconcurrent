@@ -30,12 +30,18 @@ With devcontainers, some of the commands mentioned in
 ### `dc up NAME`
 
 When creating a workspace, we launch the devcontainer, running all lifecycle
-commands. You can use this on an existing workspace to recreate it. If I would
-like my container updated with upstream changes, I will sometimes run
+commands. You can use this on an existing workspace to recreate it.
+
+For example, you might run this to pick up changes to a workspace:
 
 ```bash
 git rebase origin/main && dc up
 ```
+
+Note: `dc up` finishes onces the `watiFor` command is run (default
+`updateContentCommand`), backgrounding the remaining lifcycle commands and
+notifying you when they are complete. You can use `--wait` to block on all of
+them, or `dc logs -f` to watch the progress.
 
 ### `dc destroy NAME`
 

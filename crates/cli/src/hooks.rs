@@ -3,13 +3,17 @@
 
 use std::path::Path;
 
+use indexmap::IndexMap;
+
 use crate::config::Hooks;
 use crate::devcontainer::lifecycle_command::LifecycleCommand;
+use crate::step::{Step, Target};
 use crate::workspace::Workspace;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Hook {
     BeforeUp,
+    AfterWaitFor,
     AfterUp,
     BeforeDestroy,
     AfterDestroy,
@@ -20,6 +24,7 @@ impl Hook {
     fn field(self) -> &'static str {
         match self {
             Hook::BeforeUp => "hooks.beforeUp",
+            Hook::AfterWaitFor => "hooks.afterWaitFor",
             Hook::AfterUp => "hooks.afterUp",
             Hook::BeforeDestroy => "hooks.beforeDestroy",
             Hook::AfterDestroy => "hooks.afterDestroy",
@@ -29,6 +34,7 @@ impl Hook {
     fn command(self, hooks: &Hooks) -> Option<&LifecycleCommand> {
         match self {
             Hook::BeforeUp => hooks.before_up.as_ref(),
+            Hook::AfterWaitFor => hooks.after_wait_for.as_ref(),
             Hook::AfterUp => hooks.after_up.as_ref(),
             Hook::BeforeDestroy => hooks.before_destroy.as_ref(),
             Hook::AfterDestroy => hooks.after_destroy.as_ref(),
@@ -39,60 +45,61 @@ impl Hook {
     fn dir<'a>(self, workspace: &'a Workspace<'_>) -> &'a Path {
         match self {
             Hook::BeforeUp | Hook::AfterDestroy => &workspace.state.project.path,
-            Hook::AfterUp | Hook::BeforeDestroy => &workspace.path,
+            Hook::AfterWaitFor | Hook::AfterUp | Hook::BeforeDestroy => &workspace.path,
         }
     }
 }
 
 /// Run `hook` for `workspace`, if it is configured.
 pub(crate) async fn run(hooks: &Hooks, hook: Hook, workspace: &Workspace<'_>) -> eyre::Result<()> {
-    let Some(cmd) = hook.command(hooks) else {
-        return Ok(());
-    };
-    let env = HookEnv::new(
-        &workspace.state.project_name,
-        &workspace.state.project.path,
-        &workspace.name,
-        &workspace.path,
-        workspace.is_root,
-    );
-    cmd.run_on_host(hook.field(), Some(hook.dir(workspace)), &env.pairs())
-        .await
+    match step(hooks, hook, workspace) {
+        Some(step) => step.run().await,
+        None => Ok(()),
+    }
+}
+
+/// The step that runs `hook` for `workspace`, if it is configured.
+pub(crate) fn step(hooks: &Hooks, hook: Hook, workspace: &Workspace<'_>) -> Option<Step> {
+    Some(Step {
+        name: hook.field().to_owned(),
+        command: hook.command(hooks)?.clone(),
+        target: Target::Host {
+            dir: hook.dir(workspace).to_owned(),
+            env: env(
+                &workspace.state.project_name,
+                &workspace.state.project.path,
+                &workspace.name,
+                &workspace.path,
+                workspace.is_root,
+            ),
+        },
+    })
 }
 
 /// The environment variables a hook gets.
-struct HookEnv {
-    vars: [(&'static str, String); 5],
-}
-
-impl HookEnv {
-    fn new(
-        project: &str,
-        project_path: &Path,
-        workspace: &str,
-        workspace_path: &Path,
-        is_root: bool,
-    ) -> Self {
-        Self {
-            vars: [
-                ("DEVCONCURRENT_PROJECT", project.to_owned()),
-                (
-                    "DEVCONCURRENT_PROJECT_PATH",
-                    project_path.display().to_string(),
-                ),
-                ("DEVCONCURRENT_WORKSPACE", workspace.to_owned()),
-                (
-                    "DEVCONCURRENT_WORKSPACE_PATH",
-                    workspace_path.display().to_string(),
-                ),
-                ("DEVCONCURRENT_ROOT", is_root.to_string()),
-            ],
-        }
-    }
-
-    fn pairs(&self) -> Vec<(&str, &str)> {
-        self.vars.iter().map(|(k, v)| (*k, v.as_str())).collect()
-    }
+fn env(
+    project: &str,
+    project_path: &Path,
+    workspace: &str,
+    workspace_path: &Path,
+    is_root: bool,
+) -> IndexMap<String, String> {
+    [
+        ("DEVCONCURRENT_PROJECT", project.to_owned()),
+        (
+            "DEVCONCURRENT_PROJECT_PATH",
+            project_path.display().to_string(),
+        ),
+        ("DEVCONCURRENT_WORKSPACE", workspace.to_owned()),
+        (
+            "DEVCONCURRENT_WORKSPACE_PATH",
+            workspace_path.display().to_string(),
+        ),
+        ("DEVCONCURRENT_ROOT", is_root.to_string()),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect()
 }
 
 #[cfg(test)]
@@ -103,14 +110,19 @@ mod tests {
     async fn hooks_get_their_env_and_dir() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
-        let env = HookEnv::new("proj", Path::new("/p"), "ws", Path::new("/p/ws"), false);
-        let cmd: LifecycleCommand = serde_json::from_str(
+        let command: LifecycleCommand = serde_json::from_str(
             r#""printf '%s %s %s %s %s %s' \"$DEVCONCURRENT_PROJECT\" \"$DEVCONCURRENT_PROJECT_PATH\" \"$DEVCONCURRENT_WORKSPACE\" \"$DEVCONCURRENT_WORKSPACE_PATH\" \"$DEVCONCURRENT_ROOT\" \"$(pwd -P)\" > out""#,
         )
         .unwrap();
-        cmd.run_on_host("hooks.test", Some(dir.path()), &env.pairs())
-            .await
-            .unwrap();
+        let step = Step {
+            name: "hooks.test".to_owned(),
+            command,
+            target: Target::Host {
+                dir: dir.path().to_owned(),
+                env: env("proj", Path::new("/p"), "ws", Path::new("/p/ws"), false),
+            },
+        };
+        step.run().await.unwrap();
 
         let pwd = dir.path().canonicalize().unwrap();
         assert_eq!(

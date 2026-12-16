@@ -12,6 +12,7 @@ use eyre::eyre;
 use crate::cli::Cli;
 use crate::subscriber::init_subscriber;
 
+mod background;
 mod bytes;
 mod cli;
 mod complete;
@@ -23,6 +24,7 @@ mod hooks;
 mod lock;
 pub mod run;
 mod state;
+mod step;
 mod subscriber;
 mod table;
 mod workspace;
