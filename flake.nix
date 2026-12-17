@@ -63,7 +63,13 @@
         };
 
         artifacts = commonArgs // {
-          cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+          cargoArtifacts = craneLib.buildDepsOnly (
+            commonArgs
+            // {
+              # This builds stubs of the workspace's crates, so every dependency looks unused.
+              CARGO_BUILD_WARNINGS = "allow";
+            }
+          );
         };
 
         package = craneLib.buildPackage (
