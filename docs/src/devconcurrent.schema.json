@@ -69,6 +69,7 @@
       "description": "Commands to run on the host around `up` and `destroy` for every project, whether\nor not it has a devcontainer.\n\nEach is a map of named commands, run in parallel. A command is a string run with\n`/bin/sh -c`, an array of arguments, or a table.\n\nAs a table, `command` is either the string or array, and optionally `background = true` will\ncause it to run in the background.\n\nNo `${...}` substitution applies. Instead, these environment variables are set:\n\n- `DEVCONCURRENT_PROJECT`: the project name\n- `DEVCONCURRENT_PROJECT_PATH`: the project's root directory\n- `DEVCONCURRENT_WORKSPACE`: the workspace name\n- `DEVCONCURRENT_WORKSPACE_PATH`: the workspace directory\n- `DEVCONCURRENT_ROOT`: `true` for the root workspace, `false` otherwise\n\nIf any command that isn't in the background fails, `up` or `destroy` stops there.",
       "default": {
         "beforeUp": {},
+        "afterWorktreeCreate": {},
         "afterWaitFor": {},
         "afterUp": {},
         "beforeDestroy": {},
@@ -975,6 +976,14 @@
       "properties": {
         "beforeUp": {
           "description": "Runs at the start of `up`, before the worktree is created, from the project root.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/HookCommand"
+          },
+          "default": {}
+        },
+        "afterWorktreeCreate": {
+          "description": "Runs when `up` creates a worktree, right after doing so, from the workspace. Doesn't\nrun for the root workspace, or one whose worktree already exists.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/definitions/HookCommand"

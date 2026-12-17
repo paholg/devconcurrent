@@ -68,11 +68,12 @@ pub(crate) fn resolve_branch(
         .wrap_err_with(|| format!("rendering branch template {:?}", template.source()))
 }
 
+/// Create the workspace's worktree, if it doesn't exist. Returns whether it was created.
 pub(crate) async fn create(
     workspace: &Workspace<'_>,
     checkout: Checkout<'_>,
     from: Option<&str>,
-) -> eyre::Result<()> {
+) -> eyre::Result<bool> {
     validate_name(&workspace.name).map_err(|e| eyre::eyre!("invalid workspace name: {e}"))?;
 
     let root_path = &workspace.state.project.path;
@@ -80,7 +81,8 @@ pub(crate) async fn create(
         .wrap_err_with(|| format!("failed to open git repo at {}", root_path.display()))?;
 
     let worktree_path_str = workspace.path.to_string_lossy();
-    if workspace.path.exists() {
+    let exists = workspace.path.exists();
+    if exists {
         // Verify the existing directory is a worktree of the expected repo
         let worktree =
             gix::open(&workspace.path).wrap_err("existing file or directory in the way")?;
@@ -106,7 +108,7 @@ pub(crate) async fn create(
 
     lock(workspace).await?;
 
-    Ok(())
+    Ok(!exists)
 }
 
 /// The worktree isn't visible from other worktrees in devcontainers, so we lock

@@ -66,6 +66,9 @@ accepted**. No `${...}` substitution applies; instead they get
 greet = "echo starting $DEVCONCURRENT_WORKSPACE"
 fetch = { command = "git fetch", background = true }
 
+[hooks.afterWorktreeCreate]
+direnv = { command = "direnv exec . true || true", background = true }
+
 [hooks.afterUp]
 notify = ["notify-send", "up"]
 log = "echo up >> ~/dc.log"
@@ -75,6 +78,9 @@ backup = ["./scripts/backup.sh"]
 ```
 
 * `beforeUp` runs before the worktree is created, from the project root.
+* `afterWorktreeCreate` runs right after `up` creates a worktree, from the
+  workspace. It doesn't run for the root workspace, or if the worktree already
+  exists, so it isn't retried by the next `up` if it fails.
 * `afterWaitFor` runs once the `waitFor` command finishes, before
   `--forward`/`--exec` and the remaining lifecycle commands, from the workspace.
   Without a devcontainer, it runs right before `afterUp`.

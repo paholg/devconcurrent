@@ -17,6 +17,7 @@
   - [`worktree.branch`](#worktree-branch) — Template for the default branch name for `up` on a new workspace
 - [`hooks`](#hooks) — Commands to run on the host around `up` and `destroy` for every project, whether or not it has a devcontainer.
   - [`hooks.beforeUp.<name>`](#hooks-beforeup-name) — Runs at the start of `up`, before the worktree is created, from the project root.
+  - [`hooks.afterWorktreeCreate.<name>`](#hooks-afterworktreecreate-name) — Runs when `up` creates a worktree, right after doing so, from the workspace.
   - [`hooks.afterWaitFor.<name>`](#hooks-afterwaitfor-name) — Runs once the devcontainer's `waitFor` command has finished, before `--forward` or `--exec` and before the remaining lifecycle commands, from the workspace.
   - [`hooks.afterUp.<name>`](#hooks-afterup-name) — Runs once `up` has brought the workspace up, after every lifecycle command, from the workspace.
   - [`hooks.beforeDestroy.<name>`](#hooks-beforedestroy-name) — Runs before `destroy` removes anything, from the workspace.
@@ -192,6 +193,13 @@ If any command that isn't in the background fails, `up` or `destroy` stops there
 ### `hooks.beforeUp.<name>` {#hooks-beforeup-name}
 
 Runs at the start of `up`, before the worktree is created, from the project root.
+
+**Type**: `string | array<string> | table`
+
+### `hooks.afterWorktreeCreate.<name>` {#hooks-afterworktreecreate-name}
+
+Runs when `up` creates a worktree, right after doing so, from the workspace. Doesn't
+run for the root workspace, or one whose worktree already exists.
 
 **Type**: `string | array<string> | table`
 

@@ -114,6 +114,9 @@ pub(crate) struct Config {
 pub(crate) struct Hooks {
     /// Runs at the start of `up`, before the worktree is created, from the project root.
     pub(crate) before_up: IndexMap<String, HookCommand>,
+    /// Runs when `up` creates a worktree, right after doing so, from the workspace. Doesn't
+    /// run for the root workspace, or one whose worktree already exists.
+    pub(crate) after_worktree_create: IndexMap<String, HookCommand>,
     /// Runs once the devcontainer's `waitFor` command has finished, before `--forward`
     /// or `--exec` and before the remaining lifecycle commands, from the workspace.
     /// Without a devcontainer, it runs right before `afterUp`.

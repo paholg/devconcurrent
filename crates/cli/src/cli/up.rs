@@ -132,7 +132,10 @@ impl Up {
                 } else {
                     worktree::Checkout::Branch(&branch)
                 };
-                worktree::create(&workspace, checkout, self.from.as_deref()).await?;
+                if worktree::create(&workspace, checkout, self.from.as_deref()).await? {
+                    let hook = Hook::AfterWorktreeCreate;
+                    hooks::run(&config.hooks, hook, &workspace, background.as_mut()).await?;
+                }
             }
 
             if state.has_devcontainer() {

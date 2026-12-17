@@ -14,6 +14,7 @@ use crate::workspace::Workspace;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Hook {
     BeforeUp,
+    AfterWorktreeCreate,
     AfterWaitFor,
     AfterUp,
     BeforeDestroy,
@@ -25,6 +26,7 @@ impl Hook {
     fn field(self) -> &'static str {
         match self {
             Hook::BeforeUp => "hooks.beforeUp",
+            Hook::AfterWorktreeCreate => "hooks.afterWorktreeCreate",
             Hook::AfterWaitFor => "hooks.afterWaitFor",
             Hook::AfterUp => "hooks.afterUp",
             Hook::BeforeDestroy => "hooks.beforeDestroy",
@@ -35,6 +37,7 @@ impl Hook {
     fn commands(self, hooks: &Hooks) -> &IndexMap<String, HookCommand> {
         match self {
             Hook::BeforeUp => &hooks.before_up,
+            Hook::AfterWorktreeCreate => &hooks.after_worktree_create,
             Hook::AfterWaitFor => &hooks.after_wait_for,
             Hook::AfterUp => &hooks.after_up,
             Hook::BeforeDestroy => &hooks.before_destroy,
@@ -46,7 +49,10 @@ impl Hook {
     fn dir<'a>(self, workspace: &'a Workspace<'_>) -> &'a Path {
         match self {
             Hook::BeforeUp | Hook::AfterDestroy => &workspace.state.project.path,
-            Hook::AfterWaitFor | Hook::AfterUp | Hook::BeforeDestroy => &workspace.path,
+            Hook::AfterWorktreeCreate
+            | Hook::AfterWaitFor
+            | Hook::AfterUp
+            | Hook::BeforeDestroy => &workspace.path,
         }
     }
 }
