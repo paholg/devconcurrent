@@ -167,7 +167,9 @@ fn env_hook(shell: Shell) -> String {
         Shell::Bash => format!(
             r#"
 _devconcurrent_env() {{
+    local rc=$?
     dc show env --export={shell}
+    return $rc
 }}
 case "${{PROMPT_COMMAND-}}" in
     *_devconcurrent_env*) ;;
@@ -179,7 +181,9 @@ esac
         Shell::Zsh => format!(
             r#"
 _devconcurrent_env() {{
+    local rc=$?
     dc show env --export={shell}
+    return $rc
 }}
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd _devconcurrent_env
