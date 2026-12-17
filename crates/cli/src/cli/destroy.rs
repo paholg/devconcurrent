@@ -87,21 +87,9 @@ impl Destroy {
         background::stop(&workspace).await?;
 
         let mut background = Background::new(&workspace, Operation::Destroy);
-        hooks::run(
-            &config.hooks,
-            Hook::BeforeDestroy,
-            &workspace,
-            Some(&mut background),
-        )
-        .await?;
+        hooks::run(Hook::BeforeDestroy, &workspace, Some(&mut background)).await?;
         Runner::run(cleanup).await?;
-        hooks::run(
-            &config.hooks,
-            Hook::AfterDestroy,
-            &workspace,
-            Some(&mut background),
-        )
-        .await?;
+        hooks::run(Hook::AfterDestroy, &workspace, Some(&mut background)).await?;
         background.finish()?;
 
         // We just deleted the directory the shell is sitting in, so move to the

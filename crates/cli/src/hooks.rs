@@ -1,5 +1,5 @@
-//! The global `hooks` from `config.toml`: host commands run around `up` and
-//! `destroy`.
+//! The `hooks` from `config.toml`, global and per project: host commands run around
+//! `up` and `destroy`.
 
 use std::path::Path;
 
@@ -60,13 +60,12 @@ impl Hook {
 /// Run `hook` for `workspace`, sending the commands configured to run in the background to
 /// `background`. If that is `None`, everything runs in the foreground.
 pub(crate) async fn run(
-    hooks: &Hooks,
     hook: Hook,
     workspace: &Workspace<'_>,
     background: Option<&mut Background<'_>>,
 ) -> eyre::Result<()> {
     let (in_background, in_foreground): (Vec<_>, Vec<_>) = hook
-        .commands(hooks)
+        .commands(&workspace.state.hooks)
         .iter()
         .partition(|(_, command)| command.background() && background.is_some());
 
@@ -82,8 +81,9 @@ pub(crate) async fn run(
 }
 
 /// A single step that runs all of `hook`'s commands for `workspace`, if it has any.
-pub(crate) fn step(hooks: &Hooks, hook: Hook, workspace: &Workspace<'_>) -> Option<Step> {
-    to_step(hook, hook.commands(hooks).iter().collect(), workspace)
+pub(crate) fn step(hook: Hook, workspace: &Workspace<'_>) -> Option<Step> {
+    let commands = hook.commands(&workspace.state.hooks).iter().collect();
+    to_step(hook, commands, workspace)
 }
 
 fn to_step(

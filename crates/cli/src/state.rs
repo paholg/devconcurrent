@@ -8,7 +8,7 @@ use eyre::OptionExt;
 use tokio::sync::OnceCell;
 
 use crate::{
-    config::{Config, Project, ProjectName},
+    config::{Config, Hooks, Project, ProjectName},
     devcontainer::{DevcontainerConfig, DevcontainerLabels, dc_options::DcOptions, substitution},
     docker::DockerClient,
     workspace::Workspace,
@@ -18,6 +18,8 @@ use crate::{
 pub(crate) struct State<'a> {
     pub(crate) project_name: ProjectName,
     pub(crate) project: &'a Project,
+    /// The global hooks, merged with the project's own.
+    pub(crate) hooks: Hooks,
     pub(crate) devcontainer: Option<DevcontainerState>,
     working_dir: PathBuf,
 }
@@ -114,6 +116,7 @@ impl<'a> State<'a> {
     ) -> eyre::Result<Self> {
         let (project_name, project) = config.project(specified_project)?;
 
+        let hooks = config.hooks(project);
         let devcontainer = DevcontainerState::new(project)?;
 
         let working_dir = Self::resolve_working_dir(&project_name, project, devcontainer.as_ref())?;
@@ -121,6 +124,7 @@ impl<'a> State<'a> {
         Ok(Self {
             project_name,
             project,
+            hooks,
             devcontainer,
             working_dir,
         })

@@ -104,11 +104,13 @@ pub(crate) struct Config {
     /// - `DEVCONCURRENT_ROOT`: `true` for the root workspace, `false` otherwise
     ///
     /// If any command that isn't in the background fails, `up` or `destroy` stops there.
+    ///
+    /// Use `projects.<name>.hooks` to add to or override these for a single project.
     #[serde(default)]
     pub(crate) hooks: Hooks,
 }
 
-/// Global hooks; see `Config::hooks`.
+/// Host commands to run around `up` and `destroy`; see `Config::hooks`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct Hooks {
@@ -130,6 +132,26 @@ pub(crate) struct Hooks {
     pub(crate) before_destroy: IndexMap<String, HookCommand>,
     /// Runs once `destroy` has finished, from the project root.
     pub(crate) after_destroy: IndexMap<String, HookCommand>,
+}
+
+impl Hooks {
+    /// Add the commands from `other`, replacing any with the same name in the same hook.
+    fn extend(&mut self, other: Self) {
+        let Self {
+            before_up,
+            after_worktree_create,
+            after_wait_for,
+            after_up,
+            before_destroy,
+            after_destroy,
+        } = other;
+        self.before_up.extend(before_up);
+        self.after_worktree_create.extend(after_worktree_create);
+        self.after_wait_for.extend(after_wait_for);
+        self.after_up.extend(after_up);
+        self.before_destroy.extend(before_destroy);
+        self.after_destroy.extend(after_destroy);
+    }
 }
 
 /// A command in a hook.
@@ -257,6 +279,11 @@ pub(crate) struct Project {
     // NOTE: This gets parsed properly later, when merging with Figment.
     #[schemars(with = "Option<DevcontainerConfig>")]
     pub(crate) devcontainer: Option<toml::Value>,
+    /// Commands to run on the host around `up` and `destroy` for this project, in the same form as
+    /// the global `hooks`. These are merged with the global hooks, with these taking precedence on
+    /// conflict.
+    #[serde(default)]
+    pub(crate) hooks: Hooks,
 }
 
 impl Config {
@@ -286,6 +313,13 @@ impl Config {
     /// The branch template for `project`: its own, or the global one.
     pub(crate) fn branch_template<'a>(&'a self, project: &'a Project) -> Option<&'a Template> {
         project.branch.as_ref().or(self.worktree.branch.as_ref())
+    }
+
+    /// The hooks for `project` after merging with the global hooks.
+    pub(crate) fn hooks(&self, project: &Project) -> Hooks {
+        let mut hooks = self.hooks.clone();
+        hooks.extend(project.hooks.clone());
+        hooks
     }
 
     pub(crate) fn project(
@@ -375,6 +409,8 @@ fn repo_root_for(cwd: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
+
+    use itertools::Itertools;
 
     use super::*;
 
@@ -507,5 +543,90 @@ background = { command = ["b", "c"], background = true }
         let hooks = load_hooks("").unwrap();
         assert!(hooks.before_up.is_empty() && hooks.after_up.is_empty());
         assert!(hooks.before_destroy.is_empty() && hooks.after_destroy.is_empty());
+    }
+
+    fn load_project_hooks(toml: &str) -> eyre::Result<Hooks> {
+        let mut file = tempfile::Builder::new().suffix(".toml").tempfile().unwrap();
+        file.write_all(toml.as_bytes()).unwrap();
+        let config = Config::load_from_path(file.path())?;
+        let (_, project) = config.project(Some("a".to_owned()))?;
+        Ok(config.hooks(project))
+    }
+
+    #[test]
+    fn project_hooks_merge_with_the_global_ones() {
+        let hooks = load_project_hooks(
+            r#"
+[hooks.beforeUp]
+global = "global"
+
+[hooks.afterUp]
+global = "global"
+replaced = "global"
+args = ["echo", "global"]
+options = { command = "global", background = true }
+
+[projects.a]
+path = "/tmp/a"
+
+[projects.a.hooks.afterUp]
+project = "project"
+replaced = { command = "project", background = true }
+args = ["project"]
+options = { command = "project" }
+
+[projects.a.hooks.afterDestroy]
+project = "project"
+
+[projects.b]
+path = "/tmp/b"
+hooks.beforeUp.other = "other"
+"#,
+        )
+        .unwrap();
+
+        let commands = |commands: &IndexMap<String, HookCommand>| -> Vec<_> {
+            commands
+                .iter()
+                .map(|(name, cmd)| {
+                    let args = cmd.command().as_args().join(" ");
+                    (name.clone(), args, cmd.background())
+                })
+                .sorted()
+                .collect()
+        };
+        let expected = |expected: &[(&str, &str, bool)]| -> Vec<_> {
+            expected
+                .iter()
+                .map(|&(name, args, background)| (name.to_owned(), args.to_owned(), background))
+                .collect()
+        };
+        assert_eq!(
+            commands(&hooks.before_up),
+            expected(&[("global", "/bin/sh -c global", false)])
+        );
+        assert_eq!(
+            commands(&hooks.after_up),
+            expected(&[
+                ("args", "project", false),
+                ("global", "/bin/sh -c global", false),
+                ("options", "/bin/sh -c project", false),
+                ("project", "/bin/sh -c project", false),
+                ("replaced", "/bin/sh -c project", true),
+            ])
+        );
+        assert_eq!(
+            commands(&hooks.after_destroy),
+            expected(&[("project", "/bin/sh -c project", false)])
+        );
+    }
+
+    #[test]
+    fn invalid_project_hooks_are_errors() {
+        let err = load_project_hooks("[projects.a]\npath = '/tmp/a'\nhooks.afterUp = { a = 1 }")
+            .expect_err("not a command");
+        let err = format!("{err:#}");
+        assert!(err.contains("projects.a.hooks.afterUp"), "{err}");
+        assert!(err.contains("or a table with a `command`"), "{err}");
     }
 }

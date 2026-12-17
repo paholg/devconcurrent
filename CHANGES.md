@@ -103,6 +103,25 @@ With `background = true`, a command is treated like the lifecycle commands after
 If a `before` hook fails, the operation does not happen, though anything an
 earlier `up` left running in the background has been stopped by then.
 
+### Per-project hooks
+
+`projects.<name>.hooks` takes the same hooks for a single project. They run
+along with the global ones, in parallel as usual, except that a command fully
+replaces any global one with the same name in the same hook:
+
+```toml
+[hooks.afterUp]
+notify = "notify-send up"
+log = "echo up >> ~/dc.log"
+
+[projects.foo.hooks.afterUp]
+notify = "notify-send 'foo is up'" # Replaces the global `notify`
+seed = { command = "./scripts/seed.sh", background = true } # Runs alongside `log`
+```
+
+Nothing carries over from a replaced command, including `background`. To disable
+a global command for a project, set it to `"true"`.
+
 ## `finalizeCommand`
 
 `customizations.devconcurrent.finalizeCommand` runs on the host, from the

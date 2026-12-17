@@ -113,13 +113,7 @@ impl Up {
             background::stop(&workspace).await?;
 
             let mut background = (!self.wait).then(|| Background::new(&workspace, Operation::Up));
-            hooks::run(
-                &config.hooks,
-                Hook::BeforeUp,
-                &workspace,
-                background.as_mut(),
-            )
-            .await?;
+            hooks::run(Hook::BeforeUp, &workspace, background.as_mut()).await?;
 
             if !workspace.is_root {
                 let branch = worktree::resolve_branch(
@@ -135,7 +129,7 @@ impl Up {
                 };
                 if worktree::create(&workspace, checkout, self.from.as_deref()).await? {
                     let hook = Hook::AfterWorktreeCreate;
-                    hooks::run(&config.hooks, hook, &workspace, background.as_mut()).await?;
+                    hooks::run(hook, &workspace, background.as_mut()).await?;
                 }
             }
 
@@ -145,7 +139,7 @@ impl Up {
                     .await?;
             } else {
                 for hook in [Hook::AfterWaitFor, Hook::AfterUp] {
-                    hooks::run(&config.hooks, hook, &workspace, background.as_mut()).await?;
+                    hooks::run(hook, &workspace, background.as_mut()).await?;
                 }
                 if let Some(background) = background {
                     background.finish()?;
@@ -312,13 +306,7 @@ impl Up {
         for step in waited_for {
             step.run().await?;
         }
-        hooks::run(
-            &config.hooks,
-            Hook::AfterWaitFor,
-            workspace,
-            background.as_mut(),
-        )
-        .await?;
+        hooks::run(Hook::AfterWaitFor, workspace, background.as_mut()).await?;
 
         // `afterUp` runs wherever the last lifecycle command does.
         match &mut background {
@@ -326,7 +314,7 @@ impl Up {
                 if probe_in_background {
                     background.send_probe(probe.clone())?;
                 }
-                remaining.extend(hooks::step(&config.hooks, Hook::AfterUp, workspace));
+                remaining.extend(hooks::step(Hook::AfterUp, workspace));
                 for step in remaining {
                     background.send(step)?;
                 }
@@ -335,7 +323,7 @@ impl Up {
                 for step in remaining {
                     step.run().await?;
                 }
-                hooks::run(&config.hooks, Hook::AfterUp, workspace, background.as_mut()).await?;
+                hooks::run(Hook::AfterUp, workspace, background.as_mut()).await?;
             }
         }
         if let Some(background) = background {

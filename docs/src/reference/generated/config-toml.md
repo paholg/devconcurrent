@@ -6,6 +6,13 @@
   - [`projects.<name>.worktreeFolder`](#projects-name-worktreefolder) — The directory where devconcurrent will place worktrees.
   - [`projects.<name>.branch`](#projects-name-branch) — Template for the default branch name for `up` on a new workspace, overriding `worktree.branch`
   - [`projects.<name>.devcontainer`](#projects-name-devcontainer) — Any of the options from `devcontainer.json` (<https://containers.dev/implementors/json_reference/>), as per-user overrides.
+  - [`projects.<name>.hooks`](#projects-name-hooks) — Commands to run on the host around `up` and `destroy` for this project, in the same form as the global `hooks`.
+    - [`projects.<name>.hooks.beforeUp.<name>`](#projects-name-hooks-beforeup-name) — Runs at the start of `up`, before the worktree is created, from the project root.
+    - [`projects.<name>.hooks.afterWorktreeCreate.<name>`](#projects-name-hooks-afterworktreecreate-name) — Runs when `up` creates a worktree, right after doing so, from the workspace.
+    - [`projects.<name>.hooks.afterWaitFor.<name>`](#projects-name-hooks-afterwaitfor-name) — Runs once the devcontainer's `waitFor` command has finished, before `--forward` or `--exec` and before the remaining lifecycle commands, from the workspace.
+    - [`projects.<name>.hooks.afterUp.<name>`](#projects-name-hooks-afterup-name) — Runs once `up` has brought the workspace up, after every lifecycle command, from the workspace.
+    - [`projects.<name>.hooks.beforeDestroy.<name>`](#projects-name-hooks-beforedestroy-name) — Runs before `destroy` removes anything, from the workspace.
+    - [`projects.<name>.hooks.afterDestroy.<name>`](#projects-name-hooks-afterdestroy-name) — Runs once `destroy` has finished, from the project root.
 - [`proxy`](#proxy) — Global proxy settings.
   - [`proxy.enable`](#proxy-enable) — Enable the devconcurrent DNS and HTTP proxy.
   - [`proxy.port`](#proxy-port) — The DNS port the proxy listens on.
@@ -86,6 +93,56 @@ devcontainer.customizations.devconcurrent = {
   },
 }
 ```
+
+### `projects.<name>.hooks` {#projects-name-hooks}
+
+Commands to run on the host around `up` and `destroy` for this project, in the same form as
+the global `hooks`. These are merged with the global hooks, with these taking precedence on
+conflict.
+
+**Type**: `table`
+
+#### `projects.<name>.hooks.beforeUp.<name>` {#projects-name-hooks-beforeup-name}
+
+Runs at the start of `up`, before the worktree is created, from the project root.
+
+**Type**: `string | array<string> | table`
+
+#### `projects.<name>.hooks.afterWorktreeCreate.<name>` {#projects-name-hooks-afterworktreecreate-name}
+
+Runs when `up` creates a worktree, right after doing so, from the workspace. Doesn't
+run for the root workspace, or one whose worktree already exists.
+
+**Type**: `string | array<string> | table`
+
+#### `projects.<name>.hooks.afterWaitFor.<name>` {#projects-name-hooks-afterwaitfor-name}
+
+Runs once the devcontainer's `waitFor` command has finished, before `--forward`
+or `--exec` and before the remaining lifecycle commands, from the workspace.
+Without a devcontainer, it runs right before `afterUp`.
+
+**Type**: `string | array<string> | table`
+
+#### `projects.<name>.hooks.afterUp.<name>` {#projects-name-hooks-afterup-name}
+
+Runs once `up` has brought the workspace up, after every lifecycle command, from
+the workspace. If some of those run in the background, so does this; use
+`afterWaitFor` for something that should happen before `--forward` or `--exec`.
+
+**Type**: `string | array<string> | table`
+
+#### `projects.<name>.hooks.beforeDestroy.<name>` {#projects-name-hooks-beforedestroy-name}
+
+Runs before `destroy` removes anything, from the workspace. Nothing
+waits for background commands, so the workspace may be removed while they run.
+
+**Type**: `string | array<string> | table`
+
+#### `projects.<name>.hooks.afterDestroy.<name>` {#projects-name-hooks-afterdestroy-name}
+
+Runs once `destroy` has finished, from the project root.
+
+**Type**: `string | array<string> | table`
 
 ## `proxy` {#proxy}
 
@@ -187,6 +244,8 @@ No `${...}` substitution applies. Instead, these environment variables are set:
 - `DEVCONCURRENT_ROOT`: `true` for the root workspace, `false` otherwise
 
 If any command that isn't in the background fails, `up` or `destroy` stops there.
+
+Use `projects.<name>.hooks` to add to or override these for a single project.
 
 **Type**: `table`
 
