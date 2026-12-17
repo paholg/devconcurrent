@@ -21,6 +21,17 @@ struct Project {
 
 impl Project {
     fn new(test: &str) -> Self {
+        Self::with_hooks(
+            test,
+            r#"
+[hooks]
+afterWaitFor = { step = "echo afterWaitFor >> steps" }
+afterUp = { step = "echo afterUp >> steps" }
+"#,
+        )
+    }
+
+    fn with_hooks(test: &str, hooks: &str) -> Self {
         let name = format!("dc-test-{test}-{}", std::process::id());
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join(&name);
@@ -46,9 +57,7 @@ impl Project {
         std::fs::write(
             dir.path().join("config.toml"),
             format!(
-                "[projects.demo]\npath = {:?}\n\
-                 [hooks]\nafterWaitFor = {{ step = \"echo afterWaitFor >> steps\" }}\n\
-                 afterUp = {{ step = \"echo afterUp >> steps\" }}\n",
+                "[projects.demo]\npath = {:?}\n{hooks}",
                 repo.display().to_string()
             ),
         )
@@ -240,4 +249,88 @@ fn up_and_destroy_stop_what_is_still_running() {
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(project.steps(), ["onCreate", "afterWaitFor"]);
     assert!(!project.files().iter().any(|f| f.exists()));
+}
+
+const BACKGROUND_HOOKS: &str = r#"
+[hooks.beforeUp]
+foreground = "echo beforeUp >> steps"
+slow = { command = "until [ -e release-hook ]; do sleep 0.1; done; echo slow >> steps", background = true }
+
+[hooks.afterUp]
+step = "echo afterUp >> steps"
+
+[hooks.beforeDestroy]
+slow = { command = "sleep 1; echo beforeDestroy >> steps", background = true }
+
+[hooks.afterDestroy]
+slow = { command = "sleep 1; echo afterDestroy >> steps", background = true }
+"#;
+
+#[test]
+fn background_hooks_run_in_order_with_the_remaining_commands() {
+    let project = Project::with_hooks("hooks", BACKGROUND_HOOKS);
+    project.release();
+    let out = project.dc("up");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(
+            "Continuing in the background: hooks.beforeUp, postCreateCommand, hooks.afterUp."
+        ),
+        "{stdout}"
+    );
+    assert_eq!(project.steps(), ["beforeUp", "onCreate"]);
+
+    std::fs::write(project.repo().join("release-hook"), "").unwrap();
+    let _ = project.dc("logs -f");
+    assert_eq!(
+        project.steps(),
+        ["beforeUp", "onCreate", "slow", "postCreate", "afterUp"]
+    );
+
+    let _ = project.dc("destroy --force <<< y");
+    assert!(!project.steps().contains(&"afterDestroy".to_owned()));
+    let out = project.dc("logs -f");
+    let log = String::from_utf8_lossy(&out.stdout);
+    assert!(log.contains("is fully destroyed."), "{log}");
+    assert!(
+        project
+            .steps()
+            .ends_with(&["beforeDestroy".to_owned(), "afterDestroy".to_owned()])
+    );
+}
+
+#[test]
+fn wait_runs_background_hooks_in_the_foreground() {
+    let project = Project::with_hooks("hooks-wait", BACKGROUND_HOOKS);
+    project.release();
+    std::fs::write(project.repo().join("release-hook"), "").unwrap();
+    let _ = project.dc("up --wait");
+    let mut steps = project.steps();
+    // These two run in parallel.
+    steps[..2].sort();
+    assert_eq!(
+        steps,
+        ["beforeUp", "slow", "onCreate", "postCreate", "afterUp"]
+    );
+    assert!(!project.files()[0].exists());
+}
+
+#[test]
+fn a_failed_background_hook_fails_setup() {
+    let project = Project::with_hooks(
+        "hooks-fail",
+        "[hooks.beforeUp]\nbroken = { command = \"exit 3\", background = true }\n",
+    );
+    project.release();
+    // It fails long before `up` sends the rest, which must not make `up` itself fail.
+    let out = project.dc("up");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Failed in the background: hooks.beforeUp"),
+        "{stderr}"
+    );
+    let out = project.try_dc("logs -f");
+    assert!(!out.status.success());
+    assert!(project.state_is("failed"));
+    assert_eq!(project.steps(), ["onCreate"]);
 }

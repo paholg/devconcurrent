@@ -11,7 +11,7 @@ use tracing_indicatif::span_ext::IndicatifSpanExt;
 
 use docker::MANAGED_LABEL;
 
-use crate::background::{self, Background};
+use crate::background::{self, Background, Operation};
 use crate::cli::exec::{exec_interactive, remote_env};
 use crate::cli::fwd::forward;
 use crate::cli::{State, either_workspace, go, proxy};
@@ -53,7 +53,7 @@ pub(crate) struct Up {
     #[arg(short, long)]
     go: bool,
 
-    /// Wait for every lifecycle command, even those after `waitFor`
+    /// Wait for every command, even lifecycle commands after `waitFor` and background hooks
     #[arg(long)]
     wait: bool,
 
@@ -111,7 +111,14 @@ impl Up {
             // First, stop any background jobs from a prior run.
             background::stop(&workspace).await?;
 
-            hooks::run(&config.hooks, Hook::BeforeUp, &workspace).await?;
+            let mut background = (!self.wait).then(|| Background::new(&workspace, Operation::Up));
+            hooks::run(
+                &config.hooks,
+                Hook::BeforeUp,
+                &workspace,
+                background.as_mut(),
+            )
+            .await?;
 
             if !workspace.is_root {
                 let branch = worktree::resolve_branch(
@@ -130,11 +137,15 @@ impl Up {
 
             if state.has_devcontainer() {
                 // Runs `afterWaitFor` and `afterUp` itself.
-                self.up_devcontainer(&config, &state, &workspace, lock)
+                self.up_devcontainer(&config, &state, &workspace, lock, background)
                     .await?;
             } else {
-                hooks::run(&config.hooks, Hook::AfterWaitFor, &workspace).await?;
-                hooks::run(&config.hooks, Hook::AfterUp, &workspace).await?;
+                for hook in [Hook::AfterWaitFor, Hook::AfterUp] {
+                    hooks::run(&config.hooks, hook, &workspace, background.as_mut()).await?;
+                }
+                if let Some(background) = background {
+                    background.finish()?;
+                }
             }
 
             if self.go {
@@ -162,6 +173,7 @@ impl Up {
         state: &State<'_>,
         workspace: &Workspace<'_>,
         lock: WorkspaceLock,
+        mut background: Option<Background<'_>>,
     ) -> eyre::Result<()> {
         let devcontainer = state.devcontainer_for(&workspace.path)?;
         let devcontainer = &devcontainer;
@@ -288,27 +300,31 @@ impl Up {
         for step in waited_for {
             step.run().await?;
         }
-        hooks::run(&config.hooks, Hook::AfterWaitFor, workspace).await?;
+        hooks::run(
+            &config.hooks,
+            Hook::AfterWaitFor,
+            workspace,
+            background.as_mut(),
+        )
+        .await?;
 
-        // `afterUp` runs wherever the last lifecycle command does; on its own, it doesn't need a
-        // background process.
-        let in_background = !self.wait && !remaining.is_empty();
-        remaining.extend(hooks::step(&config.hooks, Hook::AfterUp, workspace));
-        if in_background {
-            let names = remaining.iter().map(|step| &step.name).join(", ");
-            let mut background = Background::spawn(workspace)?;
-            for step in remaining {
-                background.send(step)?;
+        // `afterUp` runs wherever the last lifecycle command does.
+        match &mut background {
+            Some(background) if !remaining.is_empty() => {
+                remaining.extend(hooks::step(&config.hooks, Hook::AfterUp, workspace));
+                for step in remaining {
+                    background.send(step)?;
+                }
             }
+            _ => {
+                for step in remaining {
+                    step.run().await?;
+                }
+                hooks::run(&config.hooks, Hook::AfterUp, workspace, background.as_mut()).await?;
+            }
+        }
+        if let Some(background) = background {
             background.finish()?;
-            tracing::info!(
-                "Continuing in the background: {names}. Follow along with `dc logs -f {}`",
-                workspace.name
-            );
-        } else {
-            for step in remaining {
-                step.run().await?;
-            }
         }
 
         // Any background process holds its own lock by now. Release this one, so that a long-running

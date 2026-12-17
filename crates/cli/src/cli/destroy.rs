@@ -6,7 +6,7 @@ use console::style;
 use docker::{PROJECT_LABEL, WORKSPACE_LABEL};
 use eyre::eyre;
 
-use crate::background;
+use crate::background::{self, Background, Operation};
 use crate::cli::go::go;
 use crate::cli::{State, confirm, either_workspace, safety_check};
 use crate::complete::complete_workspace;
@@ -86,9 +86,23 @@ impl Destroy {
         // First, stop any background jobs from a prior run.
         background::stop(&workspace).await?;
 
-        hooks::run(&config.hooks, Hook::BeforeDestroy, &workspace).await?;
+        let mut background = Background::new(&workspace, Operation::Destroy);
+        hooks::run(
+            &config.hooks,
+            Hook::BeforeDestroy,
+            &workspace,
+            Some(&mut background),
+        )
+        .await?;
         Runner::run(cleanup).await?;
-        hooks::run(&config.hooks, Hook::AfterDestroy, &workspace).await?;
+        hooks::run(
+            &config.hooks,
+            Hook::AfterDestroy,
+            &workspace,
+            Some(&mut background),
+        )
+        .await?;
+        background.finish()?;
 
         // We just deleted the directory the shell is sitting in, so move to the
         // project root. Destroying the root leaves its directory in place, so

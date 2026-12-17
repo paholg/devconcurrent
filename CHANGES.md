@@ -64,6 +64,7 @@ accepted**. No `${...}` substitution applies; instead they get
 ```toml
 [hooks.beforeUp]
 greet = "echo starting $DEVCONCURRENT_WORKSPACE"
+fetch = { command = "git fetch", background = true }
 
 [hooks.afterUp]
 notify = ["notify-send", "up"]
@@ -81,6 +82,17 @@ backup = ["./scripts/backup.sh"]
   from the workspace. If any of those run in the background, so does it.
 * `beforeDestroy` runs before anything is removed, from the workspace.
 * `afterDestroy` runs once `destroy` finishes, from the project root.
+
+With `background = true`, a command is treated like the lifecycle commands after
+`waitFor`:
+
+* All of them run in order, so a slow `beforeUp` command in the background delays
+  `postCreateCommand`, but not `up` itself. If one fails, the rest don't run, and
+  setup has failed.
+* `dc logs`, `dc status`, and the notification cover them all.
+* `dc up --wait` runs them in the foreground.
+* `destroy` doesn't wait for a background `beforeDestroy` command, so the
+  workspace may be removed while it runs.
 
 If a `before` hook fails, the operation does not happen, though anything an
 earlier `up` left running in the background has been stopped by then.

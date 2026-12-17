@@ -5,6 +5,7 @@ use std::path::Path;
 
 use indexmap::IndexMap;
 
+use crate::background::Background;
 use crate::config::{HookCommand, Hooks};
 use crate::devcontainer::lifecycle_command::LifecycleCommand;
 use crate::step::{Step, Target};
@@ -50,22 +51,45 @@ impl Hook {
     }
 }
 
-/// Run `hook` for `workspace`, if it is configured.
-pub(crate) async fn run(hooks: &Hooks, hook: Hook, workspace: &Workspace<'_>) -> eyre::Result<()> {
-    match step(hooks, hook, workspace) {
-        Some(step) => step.run().await,
-        None => Ok(()),
+/// Run `hook` for `workspace`, sending the commands configured to run in the background to
+/// `background`. If that is `None`, everything runs in the foreground.
+pub(crate) async fn run(
+    hooks: &Hooks,
+    hook: Hook,
+    workspace: &Workspace<'_>,
+    background: Option<&mut Background<'_>>,
+) -> eyre::Result<()> {
+    let (in_background, in_foreground): (Vec<_>, Vec<_>) = hook
+        .commands(hooks)
+        .iter()
+        .partition(|(_, command)| command.background() && background.is_some());
+
+    if let Some(background) = background
+        && let Some(step) = to_step(hook, in_background, workspace)
+    {
+        background.send(step)?;
     }
+    if let Some(step) = to_step(hook, in_foreground, workspace) {
+        step.run().await?;
+    }
+    Ok(())
 }
 
-/// The step that runs `hook` for `workspace`, if it is configured.
+/// A single step that runs all of `hook`'s commands for `workspace`, if it has any.
 pub(crate) fn step(hooks: &Hooks, hook: Hook, workspace: &Workspace<'_>) -> Option<Step> {
-    let commands = hook.commands(hooks);
+    to_step(hook, hook.commands(hooks).iter().collect(), workspace)
+}
+
+fn to_step(
+    hook: Hook,
+    commands: Vec<(&String, &HookCommand)>,
+    workspace: &Workspace<'_>,
+) -> Option<Step> {
     if commands.is_empty() {
         return None;
     }
     let commands = commands
-        .iter()
+        .into_iter()
         .map(|(name, command)| (name.clone(), command.command().clone()))
         .collect();
     Some(Step {

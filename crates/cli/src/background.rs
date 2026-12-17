@@ -8,13 +8,14 @@
 //! for whether it's running, as a process that crashes can't update its status.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{IsTerminal, Read, Seek, Write};
+use std::io::{ErrorKind, IsTerminal, Read, Seek, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use clap::ValueEnum;
 use color_eyre::{Section, SectionExt};
 use eyre::WrapErr;
 use rustix::process::{Pid, Signal};
@@ -102,7 +103,7 @@ impl Paths {
     pub(crate) fn open(&self) -> eyre::Result<Option<Process>> {
         let open = |path: &Path| match File::open(path) {
             Ok(file) => Ok(Some(file)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).wrap_err_with(|| format!("failed to open {}", path.display())),
         };
         let (Some(state), Some(log)) = (open(&self.state)?, open(&self.log)?) else {
@@ -151,19 +152,89 @@ enum Message {
 /// The background process sends this once, when it has detached from the foreground process.
 const STARTED: u8 = b'+';
 
-/// The foreground process's handle to the background process.
+/// What the background process is finishing up.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum Operation {
+    Up,
+    Destroy,
+}
+
+impl Operation {
+    /// The message to show once the background process is done.
+    pub(crate) fn message(self, workspace_name: &str, succeeded: bool) -> String {
+        match (self, succeeded) {
+            (Self::Up, true) => format!("Workspace {workspace_name} is fully set up"),
+            (Self::Up, false) => format!("Setting up workspace {workspace_name} failed"),
+            (Self::Destroy, true) => format!("Workspace {workspace_name} is fully destroyed"),
+            (Self::Destroy, false) => format!("Destroying workspace {workspace_name} failed"),
+        }
+    }
+}
+
+/// The foreground process's handle to the background process, which is started when the first step
+/// is sent to it.
 ///
 /// The background process runs the steps it is sent in order, stopping if one fails.
-pub(crate) struct Background {
+pub(crate) struct Background<'a> {
+    workspace: &'a Workspace<'a>,
+    operation: Operation,
+    connection: Option<Connection>,
+    /// The names of the steps sent so far.
+    sent: Vec<String>,
+}
+
+impl<'a> Background<'a> {
+    /// Any previous background process must be [`stop`]ped before sending a step.
+    pub(crate) fn new(workspace: &'a Workspace<'a>, operation: Operation) -> Self {
+        Self {
+            workspace,
+            operation,
+            connection: None,
+            sent: Vec::new(),
+        }
+    }
+
+    pub(crate) fn send(&mut self, step: Step) -> eyre::Result<()> {
+        let connection = match &mut self.connection {
+            Some(connection) => connection,
+            None => self
+                .connection
+                .insert(Connection::spawn(self.workspace, self.operation)?),
+        };
+        self.sent.push(step.name.clone());
+        connection.send(step)?;
+        Ok(())
+    }
+
+    /// Tell the background process, if there is one, that there are no more steps.
+    pub(crate) fn finish(self) -> eyre::Result<()> {
+        let Some(connection) = self.connection else {
+            return Ok(());
+        };
+        let sent = self.sent.join(", ");
+        let name = &self.workspace.name;
+        if connection.finish()? {
+            tracing::info!(
+                "Continuing in the background: {sent}. Follow along with `dc logs -f {name}`"
+            );
+        } else {
+            tracing::warn!("Failed in the background: {sent}. See `dc logs {name}`");
+        }
+        Ok(())
+    }
+}
+
+/// A connection to a running background process.
+struct Connection {
     // Not a pipe; if the background process died, writing to a pipe would kill `up` with SIGPIPE.
     socket: UnixStream,
 }
 
-impl Background {
-    /// Start the workspace's background process. Any previous one must be [`stop`]ped first.
+impl Connection {
+    /// Start the workspace's background process.
     ///
     /// It notifies the current terminal, if there is one, when it finishes.
-    pub(crate) fn spawn(workspace: &Workspace<'_>) -> eyre::Result<Self> {
+    fn spawn(workspace: &Workspace<'_>, operation: Operation) -> eyre::Result<Self> {
         let paths = Paths::new(workspace);
         let exe = std::env::current_exe().wrap_err("failed to find the current executable")?;
         let mut cmd = Command::new("/bin/sh");
@@ -174,6 +245,14 @@ impl Background {
             .arg(exe)
             .args(["run-background", &workspace.name])
             .arg(&paths.state)
+            .arg(
+                operation
+                    .to_possible_value()
+                    .expect("it has a value")
+                    .get_name(),
+            )
+            // `destroy` may have removed the current directory.
+            .current_dir(&workspace.state.project.path)
             .env_remove(SHELL_FD);
 
         Self::start(cmd, &paths.log, terminal()?)
@@ -209,21 +288,27 @@ impl Background {
         Ok(Self { socket })
     }
 
-    pub(crate) fn send(&mut self, step: Step) -> eyre::Result<()> {
+    fn send(&mut self, step: Step) -> eyre::Result<bool> {
         self.write(&Message::Step(Box::new(step)))
     }
 
     /// Tell the background process that there are no more steps.
-    pub(crate) fn finish(mut self) -> eyre::Result<()> {
+    fn finish(mut self) -> eyre::Result<bool> {
         self.write(&Message::Done)
     }
 
-    fn write(&mut self, message: &Message) -> eyre::Result<()> {
+    /// Returns whether the background process is still there. If a step has failed, it has already
+    /// reported that and exited, which must not make the foreground process fail too.
+    fn write(&mut self, message: &Message) -> eyre::Result<bool> {
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
-        self.socket
-            .write_all(&line)
-            .wrap_err("failed to write to the background process")
+        match self.socket.write_all(&line) {
+            Ok(()) => Ok(true),
+            Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => {
+                Ok(false)
+            }
+            Err(e) => Err(e).wrap_err("failed to write to the background process"),
+        }
     }
 }
 
@@ -344,13 +429,13 @@ fn receive(socket: UnixStream) -> eyre::Result<UnboundedReceiver<eyre::Result<Me
 pub(crate) async fn stop(workspace: &Workspace<'_>) -> eyre::Result<()> {
     stop_at(&Paths::new(workspace))
         .await
-        .wrap_err("failed to stop the previous `up`, still running in the background")
+        .wrap_err("failed to stop the previous background process")
 }
 
 async fn stop_at(paths: &Paths) -> eyre::Result<()> {
     let state = match File::open(&paths.state) {
         Ok(state) => state,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => {
             return Err(e).wrap_err_with(|| format!("failed to open {}", paths.state.display()));
         }
@@ -373,7 +458,7 @@ async fn stop_at(paths: &Paths) -> eyre::Result<()> {
             && let Some(State { pid, .. }) = State::read(&state)
             && let Some(pid) = Pid::from_raw(pid)
         {
-            tracing::info!("Stopping the previous `up`, still running in the background");
+            tracing::info!("Stopping the previous background process");
             match rustix::process::kill_process_group(pid, Signal::TERM) {
                 Ok(()) | Err(rustix::io::Errno::SRCH) => signalled = true,
                 Err(e) => return Err(e.into()),
@@ -387,7 +472,7 @@ async fn stop_at(paths: &Paths) -> eyre::Result<()> {
 
     for path in [&paths.log, &paths.state] {
         match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
                 tracing::warn!("failed to remove {}: {e}", path.display());
             }
             _ => {}
@@ -438,7 +523,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "exit 1"]);
-        let err = Background::start(cmd, &dir.path().join("log"), None)
+        let err = Connection::start(cmd, &dir.path().join("log"), None)
             .err()
             .expect("it never says that it has");
         assert!(format!("{err:#}").contains("failed to start"), "{err:#}");
@@ -487,15 +572,15 @@ mod tests {
     }
 
     /// Both ends of the connection, without spawning a process.
-    fn pair(dir: &Path) -> (Background, Running) {
+    fn pair(dir: &Path) -> (Connection, Running) {
         let (socket, background_socket) = UnixStream::pair().unwrap();
-        let background = Background { socket };
+        let connection = Connection { socket };
         let running = Running {
             state: File::create(dir.join("state")).unwrap(),
             terminal: None,
             messages: receive(background_socket).unwrap(),
         };
-        (background, running)
+        (connection, running)
     }
 
     #[tokio::test]

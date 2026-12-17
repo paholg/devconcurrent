@@ -40,7 +40,7 @@ A tool for managing devcontainers, especially when combined with git worktrees
 * `up` — Bring up a workspace, creating it if it does not exist
 * `exec` — Exec into a running devcontainer
 * `fwd` — Forward configured `forwardPorts` to a running workspace
-* `logs` — Show the output of the commands that `up` runs in the background
+* `logs` — Show the output of the commands that `up` or `destroy` runs in the background
 * `compose` — Run `docker compose` against the given workspace
 * `destroy` — Fully destroy the workspace; equivalent to `docker compose down -v --rmi local --remove-orphans && git worktree remove`
 * `show` — Show some value
@@ -72,7 +72,7 @@ Bring up a workspace, creating it if it does not exist
 * `-b`, `--branch <BRANCH>` — Specify an explicit branch
 * `--from <COMMIT-ISH>` — Start a new worktree from this commit or branch [default: the root's HEAD]
 * `-g`, `--go` — Navigate to the directory after creating (if using via shell wrapper)
-* `--wait` — Wait for every lifecycle command, even those after `waitFor`
+* `--wait` — Wait for every command, even lifecycle commands after `waitFor` and background hooks
 * `-x`, `--exec <EXEC>` — Exec once up with the given command [default: the container user's shell]
 
 
@@ -115,7 +115,7 @@ Stop forwarding ports (remove sidecar containers)
 
 ## `devconcurrent logs`
 
-Show the output of the commands that `up` runs in the background
+Show the output of the commands that `up` or `destroy` runs in the background
 
 **Usage:** `devconcurrent logs [OPTIONS] [WORKSPACE]`
 

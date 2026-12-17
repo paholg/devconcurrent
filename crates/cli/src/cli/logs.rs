@@ -9,7 +9,7 @@ use crate::cli::{State, either_workspace};
 use crate::complete::complete_workspace;
 use crate::config::Config;
 
-/// Show the output of the commands that `up` runs in the background
+/// Show the output of the commands that `up` or `destroy` runs in the background
 #[derive(Debug, Args)]
 pub(crate) struct Logs {
     /// Keep printing until the commands finish; exits with an error if they fail
@@ -34,7 +34,7 @@ impl Logs {
             .await?;
         let Some(mut process) = Paths::new(&workspace).open()? else {
             eyre::bail!(
-                "the last `up` of workspace '{}' left nothing to the background",
+                "nothing has run in the background for workspace '{}'",
                 workspace.name
             );
         };
@@ -50,7 +50,10 @@ impl Logs {
                 Some(Status::Running) => tokio::time::sleep(Duration::from_millis(100)).await,
                 Some(Status::Succeeded) => return Ok(()),
                 Some(Status::Failed) | None => {
-                    eyre::bail!("setting up workspace '{}' failed", workspace.name)
+                    eyre::bail!(
+                        "the background commands of workspace '{}' failed",
+                        workspace.name
+                    )
                 }
             }
         }

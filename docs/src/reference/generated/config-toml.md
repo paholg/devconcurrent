@@ -172,7 +172,10 @@ Commands to run on the host around `up` and `destroy` for every project, whether
 or not it has a devcontainer.
 
 Each is a map of named commands, run in parallel. A command is a string run with
-`/bin/sh -c`, an array run directly, or a table with either as its `command`.
+`/bin/sh -c`, an array of arguments, or a table.
+
+As a table, `command` is either the string or array, and optionally `background = true` will
+cause it to run in the background.
 
 No `${...}` substitution applies. Instead, these environment variables are set:
 
@@ -182,7 +185,7 @@ No `${...}` substitution applies. Instead, these environment variables are set:
 - `DEVCONCURRENT_WORKSPACE_PATH`: the workspace directory
 - `DEVCONCURRENT_ROOT`: `true` for the root workspace, `false` otherwise
 
-If any command fails, `up` or `destroy` stops there.
+If any command that isn't in the background fails, `up` or `destroy` stops there.
 
 **Type**: `table`
 
@@ -210,7 +213,8 @@ the workspace. If some of those run in the background, so does this; use
 
 ### `hooks.beforeDestroy.<name>` {#hooks-beforedestroy-name}
 
-Runs before `destroy` removes anything, from the workspace.
+Runs before `destroy` removes anything, from the workspace. Nothing
+waits for background commands, so the workspace may be removed while they run.
 
 **Type**: `string | array<string> | table`
 

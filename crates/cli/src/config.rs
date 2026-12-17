@@ -90,7 +90,10 @@ pub(crate) struct Config {
     /// or not it has a devcontainer.
     ///
     /// Each is a map of named commands, run in parallel. A command is a string run with
-    /// `/bin/sh -c`, an array of arguments, or a table with either as its `command`.
+    /// `/bin/sh -c`, an array of arguments, or a table.
+    ///
+    /// As a table, `command` is either the string or array, and optionally `background = true` will
+    /// cause it to run in the background.
     ///
     /// No `${...}` substitution applies. Instead, these environment variables are set:
     ///
@@ -100,7 +103,7 @@ pub(crate) struct Config {
     /// - `DEVCONCURRENT_WORKSPACE_PATH`: the workspace directory
     /// - `DEVCONCURRENT_ROOT`: `true` for the root workspace, `false` otherwise
     ///
-    /// If any command fails, `up` or `destroy` stops there.
+    /// If any command that isn't in the background fails, `up` or `destroy` stops there.
     #[serde(default)]
     pub(crate) hooks: Hooks,
 }
@@ -119,7 +122,8 @@ pub(crate) struct Hooks {
     /// the workspace. If some of those run in the background, so does this; use
     /// `afterWaitFor` for something that should happen before `--forward` or `--exec`.
     pub(crate) after_up: IndexMap<String, HookCommand>,
-    /// Runs before `destroy` removes anything, from the workspace.
+    /// Runs before `destroy` removes anything, from the workspace. Nothing
+    /// waits for background commands, so the workspace may be removed while they run.
     pub(crate) before_destroy: IndexMap<String, HookCommand>,
     /// Runs once `destroy` has finished, from the project root.
     pub(crate) after_destroy: IndexMap<String, HookCommand>,
@@ -133,14 +137,30 @@ pub(crate) struct Hooks {
 )]
 pub(crate) enum HookCommand {
     Command(Cmd),
-    Options { command: Cmd },
+    Options {
+        command: Cmd,
+        /// Run the command in the background, unless using `up --wait`. It is treated like the
+        /// lifecycle commands after `waitFor`: all of these run in order, stopping if one fails.
+        #[serde(default)]
+        background: bool,
+    },
 }
 
 impl HookCommand {
     pub(crate) fn command(&self) -> &Cmd {
         match self {
-            Self::Command(command) | Self::Options { command } => command,
+            Self::Command(command) | Self::Options { command, .. } => command,
         }
+    }
+
+    pub(crate) fn background(&self) -> bool {
+        matches!(
+            self,
+            Self::Options {
+                background: true,
+                ..
+            }
+        )
     }
 }
 
@@ -441,7 +461,8 @@ branch = "{{project}}/{{workspace}}"
 [hooks.afterUp]
 shell = "echo $DEVCONCURRENT_WORKSPACE"
 args = ["notify-send", "up"]
-table = { command = "a" }
+foreground = { command = "a" }
+background = { command = ["b", "c"], background = true }
 "#,
         )
         .unwrap();
@@ -449,17 +470,19 @@ table = { command = "a" }
         let commands: Vec<_> = hooks
             .after_up
             .iter()
-            .map(|(name, cmd)| (name.as_str(), cmd.command().as_args()))
+            .map(|(name, cmd)| (name.as_str(), cmd.command().as_args(), cmd.background()))
             .collect();
         assert_eq!(
             commands,
             [
                 (
                     "shell",
-                    vec!["/bin/sh", "-c", "echo $DEVCONCURRENT_WORKSPACE"]
+                    vec!["/bin/sh", "-c", "echo $DEVCONCURRENT_WORKSPACE"],
+                    false
                 ),
-                ("args", vec!["notify-send", "up"]),
-                ("table", vec!["/bin/sh", "-c", "a"]),
+                ("args", vec!["notify-send", "up"], false),
+                ("foreground", vec!["/bin/sh", "-c", "a"], false),
+                ("background", vec!["b", "c"], true),
             ]
         );
     }
