@@ -10,7 +10,7 @@ use crate::background::{self, Status};
 use crate::cli::State;
 use crate::config::Config;
 use crate::devcontainer::substitution;
-use crate::docker::probe;
+use crate::docker::probe::{self, ProbeData};
 use crate::state::DevcontainerState;
 
 /// Exec into a running devcontainer
@@ -63,12 +63,13 @@ impl Exec {
             .as_ref()
             .map(|user| context.render_field("remoteUser", user))
             .transpose()?;
-        let probed = probe::user_env(
-            container_id,
-            user.as_deref(),
-            &container.env,
-            devcontainer.config.user_env_probe,
-        )
+        let probed = ProbeData {
+            container_id: container_id.to_owned(),
+            user: user.clone(),
+            container_env: container.env.clone(),
+            kind: devcontainer.config.user_env_probe,
+        }
+        .run()
         .await?;
         let remote_env = remote_env(devcontainer, &context, probed)?;
 

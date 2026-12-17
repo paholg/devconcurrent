@@ -334,3 +334,57 @@ fn a_failed_background_hook_fails_setup() {
     assert!(project.state_is("failed"));
     assert_eq!(project.steps(), ["onCreate"]);
 }
+
+/// Probing the user's environment must not hold up `up` if only background commands need it.
+#[test]
+fn the_background_process_probes_the_environment() {
+    let project = Project::with_hooks("probe", "");
+    let devcontainer = project.repo().join(".devcontainer");
+    std::fs::write(
+        devcontainer.join("docker-compose.yml"),
+        "services:\n  app:\n    image: alpine:3.20\n    init: true\n    \
+         command: sleep infinity\n    volumes:\n      - ..:/workspace\n      \
+         - ./profile.sh:/etc/profile.d/probe.sh\n",
+    )
+    .unwrap();
+    // This makes the probe hang until the release.
+    std::fs::write(
+        devcontainer.join("profile.sh"),
+        "until [ -e /workspace/release ]; do sleep 0.1; done\nexport A=profile B=profile\n",
+    )
+    .unwrap();
+    std::fs::write(
+        devcontainer.join("devcontainer.json"),
+        r#"{
+            "dockerComposeFile": "docker-compose.yml",
+            "service": "app",
+            "workspaceFolder": "/workspace",
+            "remoteEnv": { "B": "remoteEnv" },
+            "postCreateCommand": "echo postCreate $A $B >> steps",
+            "postStartCommand": "echo postStart $A $B >> steps"
+        }"#,
+    )
+    .unwrap();
+
+    let _ = project.dc("up");
+    assert!(project.state_is("running"));
+    project.release();
+    let _ = project.dc("logs -f");
+    assert_eq!(
+        project.steps(),
+        [
+            "postCreate profile remoteEnv",
+            "postStart profile remoteEnv"
+        ]
+    );
+
+    std::fs::remove_file(project.repo().join("steps")).unwrap();
+    let _ = project.dc("up --wait");
+    assert_eq!(
+        project.steps(),
+        [
+            "postCreate profile remoteEnv",
+            "postStart profile remoteEnv"
+        ]
+    );
+}

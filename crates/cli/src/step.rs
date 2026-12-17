@@ -34,6 +34,16 @@ pub(crate) enum Target {
 }
 
 impl Step {
+    /// Add to the environment of a step that runs in a container. Anything it already sets wins.
+    pub(crate) fn add_container_env(&mut self, added: &IndexMap<String, String>) {
+        if let Target::Container { env, .. } = &mut self.target {
+            for (name, value) in added {
+                env.entry(name.clone())
+                    .or_insert_with(|| Some(value.clone()));
+            }
+        }
+    }
+
     pub(crate) async fn run(&self) -> eyre::Result<()> {
         match &self.target {
             Target::Host { dir, env } => {

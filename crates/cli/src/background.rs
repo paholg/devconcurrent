@@ -18,11 +18,13 @@ use std::time::{Duration, Instant};
 use clap::ValueEnum;
 use color_eyre::{Section, SectionExt};
 use eyre::WrapErr;
+use indexmap::IndexMap;
 use rustix::process::{Pid, Signal};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
+use crate::docker::probe::ProbeData;
 use crate::helpers::SHELL_FD;
 use crate::step::Step;
 use crate::workspace::Workspace;
@@ -141,11 +143,13 @@ impl Process {
 
 /// The foreground process sends `Message`s to the background process.
 ///
-/// It always sends N `Step`s followed by a single `Done` so the background process can tell whether
-/// the foreground process completed or died.
+/// It always sends N `Step`s, with at most one `Probe` among them, followed by a single `Done` so
+/// the background process can tell whether the foreground process completed or died.
 #[derive(Debug, Serialize, Deserialize)]
 enum Message {
     Step(Box<Step>),
+    /// Probe the container's environment, and use it for the steps that follow.
+    Probe(Box<ProbeData>),
     Done,
 }
 
@@ -195,15 +199,23 @@ impl<'a> Background<'a> {
     }
 
     pub(crate) fn send(&mut self, step: Step) -> eyre::Result<()> {
-        let connection = match &mut self.connection {
-            Some(connection) => connection,
-            None => self
-                .connection
-                .insert(Connection::spawn(self.workspace, self.operation)?),
-        };
         self.sent.push(step.name.clone());
-        connection.send(step)?;
+        self.connection()?.send(step)?;
         Ok(())
+    }
+
+    /// Have the background process probe the container's environment, for the steps sent after this.
+    pub(crate) fn send_probe(&mut self, probe: ProbeData) -> eyre::Result<()> {
+        self.connection()?.write(&Message::Probe(Box::new(probe)))?;
+        Ok(())
+    }
+
+    fn connection(&mut self) -> eyre::Result<&mut Connection> {
+        let connection = match self.connection.take() {
+            Some(connection) => connection,
+            None => Connection::spawn(self.workspace, self.operation)?,
+        };
+        Ok(self.connection.insert(connection))
     }
 
     /// Tell the background process, if there is one, that there are no more steps.
@@ -371,9 +383,19 @@ impl Running {
     }
 
     pub(crate) async fn run_steps(&mut self) -> eyre::Result<()> {
+        let mut probed = IndexMap::new();
         while let Some(message) = self.messages.recv().await {
             match message? {
-                Message::Step(step) => step.run().await?,
+                Message::Step(mut step) => {
+                    step.add_container_env(&probed);
+                    step.run().await?;
+                }
+                Message::Probe(probe) => {
+                    probed = probe
+                        .run()
+                        .await
+                        .wrap_err("failed to probe the container's environment")?;
+                }
                 Message::Done => return Ok(()),
             }
         }
@@ -483,8 +505,6 @@ async fn stop_at(paths: &Paths) -> eyre::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use indexmap::IndexMap;
-
     use super::*;
     use crate::devcontainer::lifecycle_command::LifecycleCommand;
     use crate::run::cmd::Cmd;

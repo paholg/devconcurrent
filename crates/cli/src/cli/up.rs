@@ -20,7 +20,8 @@ use crate::config::Config;
 use crate::devcontainer::lifecycle_command::LifecycleCommandTemplate;
 use crate::devcontainer::{DevcontainerConfig, WaitFor, substitution};
 use crate::docker::compose::{self, compose_cmd, compose_image, compose_ps_q, compose_pull};
-use crate::docker::{probe, uid};
+use crate::docker::probe::{self, ProbeData};
+use crate::docker::uid;
 use crate::hooks::{self, Hook};
 use crate::lock::WorkspaceLock;
 use crate::run::cmd::NamedCmd;
@@ -265,13 +266,22 @@ impl Up {
             .with_container_env(&container.env);
         let user = render_remote_user(devcontainer, &context)?;
         let user = user.as_deref();
-        let probed = probe::user_env(
-            &container_id,
-            user,
-            &container.env,
-            devcontainer.config.user_env_probe,
-        )
-        .await?;
+        let probe = ProbeData {
+            container_id: container_id.clone(),
+            user: user.map(str::to_owned),
+            container_env: container.env.clone(),
+            kind: devcontainer.config.user_env_probe,
+        };
+
+        let (waited_for, remaining) = lifecycle_commands(&devcontainer.config);
+        // Probing can be slow, so leave it to the background process if nothing here needs it.
+        let probe_here = !waited_for.is_empty() || (background.is_none() && !remaining.is_empty());
+        let probe_in_background = !probe_here && !remaining.is_empty();
+        let probed = if probe_here {
+            probe.run().await?
+        } else {
+            IndexMap::new()
+        };
         let lifecycle_env = remote_env(devcontainer, &context, probed)?;
 
         let container_target = Target::Container {
@@ -288,7 +298,6 @@ impl Up {
                 target,
             })
         };
-        let (waited_for, remaining) = lifecycle_commands(&devcontainer.config);
         let in_container = |(name, cmd)| step(name, cmd, container_target.clone());
         let waited_for: Vec<Step> = waited_for.into_iter().map(in_container).try_collect()?;
         let mut remaining: Vec<Step> = remaining.into_iter().map(in_container).try_collect()?;
@@ -314,6 +323,9 @@ impl Up {
         // `afterUp` runs wherever the last lifecycle command does.
         match &mut background {
             Some(background) if !remaining.is_empty() => {
+                if probe_in_background {
+                    background.send_probe(probe.clone())?;
+                }
                 remaining.extend(hooks::step(&config.hooks, Hook::AfterUp, workspace));
                 for step in remaining {
                     background.send(step)?;
@@ -341,15 +353,9 @@ impl Up {
 
         // Interactive exec if requested
         if let Some(cmd_args) = &self.exec {
-            // Probe again: lifecycle commands may have installed shell config
+            // Even if it was already probed, lifecycle commands may have installed shell config
             // that changes the env.
-            let probed = probe::user_env(
-                &container_id,
-                user,
-                &container.env,
-                devcontainer.config.user_env_probe,
-            )
-            .await?;
+            let probed = probe.run().await?;
             let env = remote_env(devcontainer, &context, probed)?;
             exec_interactive(&container_id, devcontainer, &env, cmd_args, user).await?;
         }

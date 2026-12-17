@@ -5,6 +5,7 @@ use eyre::{WrapErr, eyre};
 use indexmap::IndexMap;
 use num_bigint::BigUint;
 use rand::distr::{Alphanumeric, SampleString};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
@@ -48,28 +49,36 @@ pub(crate) fn devcontainer_id<'a>(labels: impl Iterator<Item = (&'a str, &'a str
     format!("{:0>52}", BigUint::from_bytes_be(&digest).to_str_radix(32))
 }
 
-/// Run the configured `userEnvProbe` against `container_id`. Returns an empty map for
-/// `UserEnvProbe::None`. `PWD` is dropped from the result. `PATH` is merged with `container_env`'s
-/// so container-side binaries stay on PATH even if shell init replaced it.
-pub(crate) async fn user_env(
-    container_id: &str,
-    user: Option<&str>,
-    container_env: &IndexMap<String, String>,
-    kind: UserEnvProbe,
-) -> eyre::Result<IndexMap<String, String>> {
-    let Some(flags) = posix_shell_flags(kind) else {
-        return Ok(IndexMap::new());
-    };
-    let shell = resolve_user_shell(container_id, user).await?;
-    ensure_posix_shell(&shell)?;
-    let mut probed = capture_shell_env(container_id, user, &shell, flags).await?;
-    if let (Some(probed_path), Some(container_path)) =
-        (probed.get("PATH"), container_env.get("PATH"))
-    {
-        let merged = merge_paths(probed_path, container_path);
-        probed.insert("PATH".to_string(), merged);
+/// Everything needed to run the configured `userEnvProbe`, so that it can be sent to the background
+/// process.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ProbeData {
+    pub(crate) container_id: String,
+    pub(crate) user: Option<String>,
+    pub(crate) container_env: IndexMap<String, String>,
+    pub(crate) kind: UserEnvProbe,
+}
+
+impl ProbeData {
+    /// Returns an empty map for `UserEnvProbe::None`. `PWD` is dropped from the result. `PATH` is
+    /// merged with `container_env`'s so container-side binaries stay on PATH even if shell init
+    /// replaced it.
+    pub(crate) async fn run(&self) -> eyre::Result<IndexMap<String, String>> {
+        let Some(flags) = posix_shell_flags(self.kind) else {
+            return Ok(IndexMap::new());
+        };
+        let user = self.user.as_deref();
+        let shell = resolve_user_shell(&self.container_id, user).await?;
+        ensure_posix_shell(&shell)?;
+        let mut probed = capture_shell_env(&self.container_id, user, &shell, flags).await?;
+        if let (Some(probed_path), Some(container_path)) =
+            (probed.get("PATH"), self.container_env.get("PATH"))
+        {
+            let merged = merge_paths(probed_path, container_path);
+            probed.insert("PATH".to_string(), merged);
+        }
+        Ok(probed)
     }
-    Ok(probed)
 }
 
 /// Splice `container_path` entries into `shell_path`, preserving the relative order of both sides.
