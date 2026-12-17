@@ -47,8 +47,8 @@ impl Project {
             dir.path().join("config.toml"),
             format!(
                 "[projects.demo]\npath = {:?}\n\
-                 [hooks]\nafterWaitFor = \"echo afterWaitFor >> steps\"\n\
-                 afterUp = \"echo afterUp >> steps\"\n",
+                 [hooks]\nafterWaitFor = {{ step = \"echo afterWaitFor >> steps\" }}\n\
+                 afterUp = {{ step = \"echo afterUp >> steps\" }}\n",
                 repo.display().to_string()
             ),
         )

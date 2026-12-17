@@ -5,7 +5,7 @@ use std::path::Path;
 
 use indexmap::IndexMap;
 
-use crate::config::Hooks;
+use crate::config::{HookCommand, Hooks};
 use crate::devcontainer::lifecycle_command::LifecycleCommand;
 use crate::step::{Step, Target};
 use crate::workspace::Workspace;
@@ -31,13 +31,13 @@ impl Hook {
         }
     }
 
-    fn command(self, hooks: &Hooks) -> Option<&LifecycleCommand> {
+    fn commands(self, hooks: &Hooks) -> &IndexMap<String, HookCommand> {
         match self {
-            Hook::BeforeUp => hooks.before_up.as_ref(),
-            Hook::AfterWaitFor => hooks.after_wait_for.as_ref(),
-            Hook::AfterUp => hooks.after_up.as_ref(),
-            Hook::BeforeDestroy => hooks.before_destroy.as_ref(),
-            Hook::AfterDestroy => hooks.after_destroy.as_ref(),
+            Hook::BeforeUp => &hooks.before_up,
+            Hook::AfterWaitFor => &hooks.after_wait_for,
+            Hook::AfterUp => &hooks.after_up,
+            Hook::BeforeDestroy => &hooks.before_destroy,
+            Hook::AfterDestroy => &hooks.after_destroy,
         }
     }
 
@@ -60,9 +60,17 @@ pub(crate) async fn run(hooks: &Hooks, hook: Hook, workspace: &Workspace<'_>) ->
 
 /// The step that runs `hook` for `workspace`, if it is configured.
 pub(crate) fn step(hooks: &Hooks, hook: Hook, workspace: &Workspace<'_>) -> Option<Step> {
+    let commands = hook.commands(hooks);
+    if commands.is_empty() {
+        return None;
+    }
+    let commands = commands
+        .iter()
+        .map(|(name, command)| (name.clone(), command.command().clone()))
+        .collect();
     Some(Step {
         name: hook.field().to_owned(),
-        command: hook.command(hooks)?.clone(),
+        command: LifecycleCommand::Parallel(commands),
         target: Target::Host {
             dir: hook.dir(workspace).to_owned(),
             env: env(

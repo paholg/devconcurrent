@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use shared::Template;
 
 use crate::devcontainer::DevcontainerConfig;
-use crate::devcontainer::lifecycle_command::LifecycleCommand;
 use crate::helpers::{deserialize_shell_path, deserialize_shell_path_opt, validate_name};
+use crate::run::cmd::Cmd;
 
 pub(crate) const DEFAULT_PROXY_PORT: u16 = 43770;
 
@@ -89,10 +89,10 @@ pub(crate) struct Config {
     /// Commands to run on the host around `up` and `destroy` for every project, whether
     /// or not it has a devcontainer.
     ///
-    /// Each takes the same forms as a devcontainer lifecycle command: a string run
-    /// with `/bin/sh -c`, an array run directly, or a map of named commands run in
-    /// parallel. No `${...}` substitution applies. Instead, these environment
-    /// variables are set:
+    /// Each is a map of named commands, run in parallel. A command is a string run with
+    /// `/bin/sh -c`, an array of arguments, or a table with either as its `command`.
+    ///
+    /// No `${...}` substitution applies. Instead, these environment variables are set:
     ///
     /// - `DEVCONCURRENT_PROJECT`: the project name
     /// - `DEVCONCURRENT_PROJECT_PATH`: the project's root directory
@@ -100,7 +100,7 @@ pub(crate) struct Config {
     /// - `DEVCONCURRENT_WORKSPACE_PATH`: the workspace directory
     /// - `DEVCONCURRENT_ROOT`: `true` for the root workspace, `false` otherwise
     ///
-    /// If any hook errors, the command stops there.
+    /// If any command fails, `up` or `destroy` stops there.
     #[serde(default)]
     pub(crate) hooks: Hooks,
 }
@@ -110,19 +110,38 @@ pub(crate) struct Config {
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct Hooks {
     /// Runs at the start of `up`, before the worktree is created, from the project root.
-    pub(crate) before_up: Option<LifecycleCommand>,
+    pub(crate) before_up: IndexMap<String, HookCommand>,
     /// Runs once the devcontainer's `waitFor` command has finished, before `--forward`
     /// or `--exec` and before the remaining lifecycle commands, from the workspace.
     /// Without a devcontainer, it runs right before `afterUp`.
-    pub(crate) after_wait_for: Option<LifecycleCommand>,
+    pub(crate) after_wait_for: IndexMap<String, HookCommand>,
     /// Runs once `up` has brought the workspace up, after every lifecycle command, from
     /// the workspace. If some of those run in the background, so does this; use
     /// `afterWaitFor` for something that should happen before `--forward` or `--exec`.
-    pub(crate) after_up: Option<LifecycleCommand>,
+    pub(crate) after_up: IndexMap<String, HookCommand>,
     /// Runs before `destroy` removes anything, from the workspace.
-    pub(crate) before_destroy: Option<LifecycleCommand>,
+    pub(crate) before_destroy: IndexMap<String, HookCommand>,
     /// Runs once `destroy` has finished, from the project root.
-    pub(crate) after_destroy: Option<LifecycleCommand>,
+    pub(crate) after_destroy: IndexMap<String, HookCommand>,
+}
+
+/// A command in a hook.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(
+    untagged,
+    expecting = "expected a string, an array of strings, or a table with a `command`"
+)]
+pub(crate) enum HookCommand {
+    Command(Cmd),
+    Options { command: Cmd },
+}
+
+impl HookCommand {
+    pub(crate) fn command(&self) -> &Cmd {
+        match self {
+            Self::Command(command) | Self::Options { command } => command,
+        }
+    }
 }
 
 /// Global worktree settings.
@@ -409,41 +428,58 @@ branch = "{{project}}/{{workspace}}"
         let _ = Config::load_from_path(file.path()).expect_err("unclosed template");
     }
 
-    #[test]
-    fn hooks_take_every_lifecycle_command_form() {
-        let toml = r#"
-[hooks]
-beforeUp = "echo $DEVCONCURRENT_WORKSPACE"
-afterUp = { a = ["notify-send", "up"], b = "echo b" }
-beforeDestroy = ["./backup.sh"]
-"#;
+    fn load_hooks(toml: &str) -> eyre::Result<Hooks> {
         let mut file = tempfile::Builder::new().suffix(".toml").tempfile().unwrap();
         file.write_all(toml.as_bytes()).unwrap();
-        let hooks = Config::load_from_path(file.path()).unwrap().hooks;
-
-        assert!(matches!(
-            hooks.before_up,
-            Some(LifecycleCommand::Single(crate::run::cmd::Cmd::Shell(ref s))) if s == "echo $DEVCONCURRENT_WORKSPACE"
-        ));
-        let Some(LifecycleCommand::Parallel(after_up)) = &hooks.after_up else {
-            panic!("expected parallel afterUp: {:?}", hooks.after_up);
-        };
-        assert_eq!(after_up.keys().collect::<Vec<_>>(), ["a", "b"]);
-        assert_eq!(after_up["a"].as_args(), ["notify-send", "up"]);
-        assert!(matches!(
-            hooks.before_destroy,
-            Some(LifecycleCommand::Single(crate::run::cmd::Cmd::Args(_)))
-        ));
-        assert!(hooks.after_destroy.is_none());
+        Ok(Config::load_from_path(file.path())?.hooks)
     }
 
     #[test]
-    fn hooks_default_to_none() {
-        let mut file = tempfile::Builder::new().suffix(".toml").tempfile().unwrap();
-        file.write_all(b"[projects.a]\npath = \"/tmp/a\"\n")
-            .unwrap();
-        let hooks = Config::load_from_path(file.path()).unwrap().hooks;
-        assert!(hooks.before_up.is_none() && hooks.after_up.is_none());
-        assert!(hooks.before_destroy.is_none() && hooks.after_destroy.is_none());
+    fn hooks_take_every_command_form() {
+        let hooks = load_hooks(
+            r#"
+[hooks.afterUp]
+shell = "echo $DEVCONCURRENT_WORKSPACE"
+args = ["notify-send", "up"]
+table = { command = "a" }
+"#,
+        )
+        .unwrap();
+
+        let commands: Vec<_> = hooks
+            .after_up
+            .iter()
+            .map(|(name, cmd)| (name.as_str(), cmd.command().as_args()))
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                (
+                    "shell",
+                    vec!["/bin/sh", "-c", "echo $DEVCONCURRENT_WORKSPACE"]
+                ),
+                ("args", vec!["notify-send", "up"]),
+                ("table", vec!["/bin/sh", "-c", "a"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_hooks_are_errors() {
+        for (toml, expected) in [
+            ("afterUp = 'echo'", "expected a map"),
+            ("afterUp = { a = 1 }", "or a table with a `command`"),
+        ] {
+            let err = load_hooks(&format!("[hooks]\n{toml}")).expect_err(toml);
+            let err = format!("{err:#}");
+            assert!(err.contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn hooks_default_to_empty() {
+        let hooks = load_hooks("").unwrap();
+        assert!(hooks.before_up.is_empty() && hooks.after_up.is_empty());
+        assert!(hooks.before_destroy.is_empty() && hooks.after_destroy.is_empty());
     }
 }

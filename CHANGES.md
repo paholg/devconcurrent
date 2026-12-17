@@ -54,18 +54,23 @@ primaryProject = "foo"
 ## Global hooks
 
 `config.toml` takes a `[hooks]` table of host commands run around `up` and
-`destroy` for every project, with or without a devcontainer. They take the same
-forms as devcontainer lifecycle commands, but no `${...}` substitution applies;
-instead they get `DEVCONCURRENT_PROJECT`, `DEVCONCURRENT_PROJECT_PATH`,
+`destroy` for every project, with or without a devcontainer. Each hook is a map
+of named commands, run in parallel; **a bare string or array is no longer
+accepted**. No `${...}` substitution applies; instead they get
+`DEVCONCURRENT_PROJECT`, `DEVCONCURRENT_PROJECT_PATH`,
 `DEVCONCURRENT_WORKSPACE`, `DEVCONCURRENT_WORKSPACE_PATH`, and
 `DEVCONCURRENT_ROOT` (`true`/`false`) in their environment.
 
 ```toml
-[hooks]
-beforeUp = "echo starting $DEVCONCURRENT_WORKSPACE"
-afterUp = { notify = ["notify-send", "up"], log = "echo up >> ~/dc.log" }
-beforeDestroy = ["./scripts/backup.sh"]
-afterDestroy = "echo bye"
+[hooks.beforeUp]
+greet = "echo starting $DEVCONCURRENT_WORKSPACE"
+
+[hooks.afterUp]
+notify = ["notify-send", "up"]
+log = "echo up >> ~/dc.log"
+
+[hooks.beforeDestroy]
+backup = ["./scripts/backup.sh"]
 ```
 
 * `beforeUp` runs before the worktree is created, from the project root.

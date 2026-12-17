@@ -66,13 +66,13 @@
       ]
     },
     "hooks": {
-      "description": "Commands to run on the host around `up` and `destroy` for every project, whether\nor not it has a devcontainer.\n\nEach takes the same forms as a devcontainer lifecycle command: a string run\nwith `/bin/sh -c`, an array run directly, or a map of named commands run in\nparallel. No `${...}` substitution applies. Instead, these environment\nvariables are set:\n\n- `DEVCONCURRENT_PROJECT`: the project name\n- `DEVCONCURRENT_PROJECT_PATH`: the project's root directory\n- `DEVCONCURRENT_WORKSPACE`: the workspace name\n- `DEVCONCURRENT_WORKSPACE_PATH`: the workspace directory\n- `DEVCONCURRENT_ROOT`: `true` for the root workspace, `false` otherwise\n\nIf any hook errors, the command stops there.",
+      "description": "Commands to run on the host around `up` and `destroy` for every project, whether\nor not it has a devcontainer.\n\nEach is a map of named commands, run in parallel. A command is a string run with\n`/bin/sh -c`, an array run directly, or a table with either as its `command`.\n\nNo `${...}` substitution applies. Instead, these environment variables are set:\n\n- `DEVCONCURRENT_PROJECT`: the project name\n- `DEVCONCURRENT_PROJECT_PATH`: the project's root directory\n- `DEVCONCURRENT_WORKSPACE`: the workspace name\n- `DEVCONCURRENT_WORKSPACE_PATH`: the workspace directory\n- `DEVCONCURRENT_ROOT`: `true` for the root workspace, `false` otherwise\n\nIf any command fails, `up` or `destroy` stops there.",
       "default": {
-        "beforeUp": null,
-        "afterWaitFor": null,
-        "afterUp": null,
-        "beforeDestroy": null,
-        "afterDestroy": null
+        "beforeUp": {},
+        "afterWaitFor": {},
+        "afterUp": {},
+        "beforeDestroy": {},
+        "afterDestroy": {}
       },
       "allOf": [
         {
@@ -975,77 +975,62 @@
       "properties": {
         "beforeUp": {
           "description": "Runs at the start of `up`, before the worktree is created, from the project root.",
-          "anyOf": [
-            {
-              "$ref": "#/definitions/LifecycleCommand"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/HookCommand"
+          },
+          "default": {}
         },
         "afterWaitFor": {
           "description": "Runs once the devcontainer's `waitFor` command has finished, before `--forward`\nor `--exec` and before the remaining lifecycle commands, from the workspace.\nWithout a devcontainer, it runs right before `afterUp`.",
-          "anyOf": [
-            {
-              "$ref": "#/definitions/LifecycleCommand"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/HookCommand"
+          },
+          "default": {}
         },
         "afterUp": {
           "description": "Runs once `up` has brought the workspace up, after every lifecycle command, from\nthe workspace. If some of those run in the background, so does this; use\n`afterWaitFor` for something that should happen before `--forward` or `--exec`.",
-          "anyOf": [
-            {
-              "$ref": "#/definitions/LifecycleCommand"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/HookCommand"
+          },
+          "default": {}
         },
         "beforeDestroy": {
           "description": "Runs before `destroy` removes anything, from the workspace.",
-          "anyOf": [
-            {
-              "$ref": "#/definitions/LifecycleCommand"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/HookCommand"
+          },
+          "default": {}
         },
         "afterDestroy": {
           "description": "Runs once `destroy` has finished, from the project root.",
-          "anyOf": [
-            {
-              "$ref": "#/definitions/LifecycleCommand"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/HookCommand"
+          },
+          "default": {}
         }
       }
     },
-    "LifecycleCommand": {
-      "description": "One command, or a map of named commands run in parallel.",
+    "HookCommand": {
+      "description": "A command in a hook.",
       "anyOf": [
         {
           "$ref": "#/definitions/Cmd"
         },
         {
           "type": "object",
-          "additionalProperties": {
-            "$ref": "#/definitions/Cmd"
-          }
+          "properties": {
+            "command": {
+              "$ref": "#/definitions/Cmd"
+            }
+          },
+          "required": [
+            "command"
+          ]
         }
       ]
     },

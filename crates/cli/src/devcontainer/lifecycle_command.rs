@@ -43,8 +43,7 @@ impl LifecycleCommandTemplate {
 }
 
 /// One command, or a map of named commands run in parallel.
-// Ready to run; also what's written in config where no `${...}` substitution applies.
-#[derive(Deserialize, Serialize, Clone, Debug, JsonSchema)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(untagged)]
 pub(crate) enum LifecycleCommand {
     Single(Cmd),
