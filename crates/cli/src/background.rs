@@ -253,7 +253,13 @@ impl Connection {
         cmd
             // Close inherited file descriptors; otherwise `dc up` would hang until the background
             // process is done.
-            .args(["-c", r#"exec "$0" "$@" 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-"#])
+            //
+            // This must be its own `exec`. With `exec cmd 3>&-`, bash 3.2 (`/bin/sh` on macOS) saves
+            // a copy of each descriptor it closes, and `cmd` inherits the copies.
+            .args([
+                "-c",
+                r#"exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec "$0" "$@""#,
+            ])
             .arg(exe)
             .args(["run-background", &workspace.name])
             .arg(&paths.state)
