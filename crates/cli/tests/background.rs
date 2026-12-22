@@ -68,7 +68,15 @@ afterUp = { step = "echo afterUp >> steps" }
             .status()
             .unwrap();
         assert!(status.success());
-        Self { dir, name }
+        let project = Self { dir, name };
+        project.clear_steps();
+        project
+    }
+
+    /// Empty the `steps` file, rather than removing it. If a command in the container created it,
+    /// it would belong to root, and hooks on the host couldn't append to it.
+    fn clear_steps(&self) {
+        std::fs::write(self.repo().join("steps"), "").unwrap();
     }
 
     fn repo(&self) -> PathBuf {
@@ -242,7 +250,7 @@ fn up_and_destroy_stop_what_is_still_running() {
     );
 
     std::fs::remove_file(project.repo().join("release")).unwrap();
-    std::fs::remove_file(project.repo().join("steps")).unwrap();
+    project.clear_steps();
     let _ = project.dc("up");
     let _ = project.dc("destroy --force <<< y");
     project.release();
@@ -378,7 +386,7 @@ fn the_background_process_probes_the_environment() {
         ]
     );
 
-    std::fs::remove_file(project.repo().join("steps")).unwrap();
+    project.clear_steps();
     let _ = project.dc("up --wait");
     assert_eq!(
         project.steps(),
