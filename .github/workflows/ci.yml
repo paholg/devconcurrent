@@ -100,6 +100,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y podman
+          # Ubuntu's AppArmor profile for pasta doesn't let podman signal it, so
+          # removing the last container on a network fails with "rootless netns:
+          # kill network process: permission denied".
+          profile=/etc/apparmor.d/usr.bin.pasta
+          sudo sed -i '/include <abstractions\/pasta>/a\  signal (receive) peer=podman,' "$profile"
+          grep -q 'peer=podman' "$profile"
+          sudo apparmor_parser -r "$profile"
           systemctl --user enable --now podman.socket
           sock="/run/user/$(id -u)/podman/podman.sock"
           # Wait briefly for the socket to come up.
